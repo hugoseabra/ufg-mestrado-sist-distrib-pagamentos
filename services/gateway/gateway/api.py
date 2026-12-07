@@ -15,6 +15,11 @@ def create_app(payments: httpx.AsyncClient, api_keys: set[str]) -> FastAPI:
     """Build the gateway in front of the payment service."""
     app = FastAPI(title="gateway")
 
+    @app.get("/health")
+    async def health() -> dict[str, str]:
+        """Answer the container healthcheck."""
+        return {"status": "ok"}
+
     @app.api_route("/payments", methods=["POST"])
     @app.api_route("/payments/{path:path}", methods=["GET", "POST"])
     async def forward(request: Request, path: str = "") -> Response:

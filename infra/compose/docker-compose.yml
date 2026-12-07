@@ -1,0 +1,68 @@
+# Phase 1: the whole platform with one PostgreSQL for the ledger.
+# The five-node Patroni group replaces ledger-db in phase 5.
+name: payments
+
+x-service: &service
+  build:
+    context: ../..
+    dockerfile: Dockerfile
+  restart: unless-stopped
+  healthcheck:
+    test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/health')"]
+    interval: 2s
+    timeout: 2s
+    retries: 30
+
+services:
+  ledger-db:
+    image: postgres:17
+    environment:
+      POSTGRES_PASSWORD: postgres
+      POSTGRES_DB: ledger
+    ports: ["55433:5432"]
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "postgres"]
+      interval: 2s
+      timeout: 2s
+      retries: 30
+
+  ledger:
+    <<: *service
+    build: { context: ../.., dockerfile: Dockerfile, args: { SERVICE: ledger } }
+    environment:
+      LEDGER_BACKEND: postgres
+      LEDGER_DSN: postgresql://postgres:postgres@ledger-db:5432/ledger
+    depends_on:
+      ledger-db: { condition: service_healthy }
+
+  ext-sim:
+    <<: *service
+    build: { context: ../.., dockerfile: Dockerfile, args: { SERVICE: ext_sim } }
+    environment:
+      BANK_DB: /data/bank.db
+    volumes: ["bank-data:/data"]
+    ports: ["8090:8000"]
+
+  payments:
+    <<: *service
+    build: { context: ../.., dockerfile: Dockerfile, args: { SERVICE: payments } }
+    deploy: { replicas: 2 }
+    environment:
+      LEDGER_URL: http://ledger:8000
+      BANK_URL: http://ext-sim:8000
+    depends_on:
+      ledger: { condition: service_healthy }
+      ext-sim: { condition: service_healthy }
+
+  gateway:
+    <<: *service
+    build: { context: ../.., dockerfile: Dockerfile, args: { SERVICE: gateway } }
+    environment:
+      PAYMENTS_URL: http://payments:8000
+      API_KEYS: test-merchant-key
+    ports: ["8080:8000"]
+    depends_on:
+      payments: { condition: service_healthy }
+
+volumes:
+  bank-data:

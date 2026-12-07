@@ -15,6 +15,11 @@ def create_app(orchestrator: PaymentOrchestrator) -> FastAPI:
     """Build the payment application around one orchestrator."""
     app = FastAPI(title="payments")
 
+    @app.get("/health")
+    async def health() -> dict[str, str]:
+        """Answer the container healthcheck."""
+        return {"status": "ok"}
+
     @app.post("/payments", status_code=201)
     async def authorize(request: AuthorizeRequest, idempotency_key: IdempotencyKey) -> PaymentView:
         """Reserve an amount on a card."""

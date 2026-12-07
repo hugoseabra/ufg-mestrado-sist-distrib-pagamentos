@@ -13,15 +13,15 @@ from paycore.contracts import ProviderResult
 from paycore.errors import NotFoundError
 
 _SCHEMA = """
-CREATE TABLE accounts (
+CREATE TABLE IF NOT EXISTS accounts (
     card_number TEXT PRIMARY KEY,
     balance_cents INTEGER NOT NULL CHECK (balance_cents >= 0)
 );
-CREATE TABLE tokens (
+CREATE TABLE IF NOT EXISTS tokens (
     token TEXT PRIMARY KEY,
     card_number TEXT NOT NULL REFERENCES accounts (card_number)
 );
-CREATE TABLE holds (
+CREATE TABLE IF NOT EXISTS holds (
     hold_id TEXT PRIMARY KEY,
     card_number TEXT NOT NULL REFERENCES accounts (card_number),
     amount_cents INTEGER NOT NULL CHECK (amount_cents > 0),
