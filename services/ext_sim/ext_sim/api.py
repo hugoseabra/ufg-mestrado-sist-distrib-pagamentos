@@ -71,7 +71,9 @@ def create_app(
     app = FastAPI(title="ext_sim")
     faults = faults or BankFaults()
 
-    async def _run(operation: str, call: Callable[[], ProviderResult]) -> ProviderResult:
+    async def _run(
+        operation: str, call: Callable[[], ProviderResult | None]
+    ) -> ProviderResult | None:
         """Apply the programmed failure, if any, around one bank operation."""
         armed = faults.take(operation)
         if armed is None:
@@ -164,7 +166,7 @@ def create_app(
     @app.get("/bank/operations/{key}")
     async def lookup(key: str) -> ProviderResult:
         """Status query by key: what the operation sent with it produced."""
-        result = bank.lookup(key)
+        result = await _run("lookup", lambda: bank.lookup(key))
         if result is None:
             raise HTTPException(status_code=404, detail=f"no operation with key {key}")
         return result

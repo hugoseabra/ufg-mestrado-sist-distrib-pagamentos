@@ -1,5 +1,6 @@
 """HTTP interface of the payment service."""
 
+import os
 from typing import Annotated
 
 from fastapi import FastAPI, Header, HTTPException, Response
@@ -11,15 +12,43 @@ from paycore.errors import (
     NotFoundError,
     ProviderDeclinedError,
 )
+from paycore.faults import ArmRequest
 from paycore.states import PaymentState
 from payments.orchestrator import PaymentOrchestrator
+from payments.resolver import PendingResolver
 
 IdempotencyKey = Annotated[str, Header(alias="Idempotency-Key")]
 
 
-def create_app(orchestrator: PaymentOrchestrator) -> FastAPI:
-    """Build the payment application around one orchestrator."""
+def create_app(
+    orchestrator: PaymentOrchestrator,
+    resolver: PendingResolver | None = None,
+    faults_enabled: bool | None = None,
+) -> FastAPI:
+    """Build the payment application around one orchestrator.
+
+    With ``faults_enabled`` (default: ``FAULTS_ENABLED=1``) tests can arm
+    breakpoints (``/internal/faults``) and run the resolver on demand
+    (``/internal/resolver/run``), instead of waiting for its schedule.
+    """
+    if faults_enabled is None:
+        faults_enabled = os.environ.get("FAULTS_ENABLED") == "1"
     app = FastAPI(title="payments")
+
+    if faults_enabled:
+
+        @app.post("/internal/faults", status_code=204)
+        async def arm(request: ArmRequest) -> Response:
+            """Test control: arm a breakpoint of this replica."""
+            orchestrator.breakpoints.arm(request)
+            return Response(status_code=204)
+
+    if resolver is not None:
+
+        @app.post("/internal/resolver/run")
+        async def run_resolver(older_than_s: float = 30.0) -> list[PaymentView]:
+            """Settle the payments stuck PENDING or UNKNOWN for more than ``older_than_s``."""
+            return await resolver.run_once(older_than_s)
 
     @app.get("/health")
     async def health() -> dict[str, str]:

@@ -126,7 +126,11 @@ class HttpBankProvider:
 
     async def lookup(self, key: str) -> ProviderResult | None:
         """Ask the bank what ``key`` produced; ``None`` if it never received it."""
-        response = await self._client.get(f"/bank/operations/{key}")
+        try:
+            async with asyncio.timeout(self._timeout_s):
+                response = await self._client.get(f"/bank/operations/{key}")
+        except TimeoutError as error:
+            raise httpx.ReadTimeout(f"bank gave no answer in {self._timeout_s}s") from error
         if response.status_code == 404:
             return None
         response.raise_for_status()

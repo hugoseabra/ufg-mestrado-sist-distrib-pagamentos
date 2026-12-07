@@ -20,6 +20,7 @@ from paycore.faults import Breakpoints
 from payments.adapters import HttpBankProvider, HttpLedger
 from payments.api import create_app as create_payments_app
 from payments.orchestrator import PaymentOrchestrator
+from payments.resolver import PendingResolver
 from paysdk.client import PaymentsClient
 
 TEST_API_KEY = "test-merchant-key"
@@ -38,6 +39,7 @@ class Platform:
     gateway_breakpoints: Breakpoints
     payments_breakpoints: Breakpoints
     orchestrator: PaymentOrchestrator
+    resolver: PendingResolver
 
 
 def _in_process(app, stack: AsyncExitStack, name: str) -> httpx.AsyncClient:
@@ -66,7 +68,12 @@ def build_platform(stack: AsyncExitStack) -> Platform:
         provider=HttpBankProvider(ext_sim, timeout_s=BANK_TIMEOUT_S),
         breakpoints=payments_breakpoints,
     )
-    payments = _in_process(create_payments_app(orchestrator), stack, "payments")
+    resolver = PendingResolver(orchestrator._ledger, orchestrator)
+    payments = _in_process(
+        create_payments_app(orchestrator, resolver=resolver, faults_enabled=True),
+        stack,
+        "payments",
+    )
 
     gateway_breakpoints = Breakpoints(exit_process=False)
     gateway = _in_process(
@@ -89,4 +96,5 @@ def build_platform(stack: AsyncExitStack) -> Platform:
         gateway_breakpoints=gateway_breakpoints,
         payments_breakpoints=payments_breakpoints,
         orchestrator=orchestrator,
+        resolver=resolver,
     )
