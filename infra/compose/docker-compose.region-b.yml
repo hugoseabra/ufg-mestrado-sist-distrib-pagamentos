@@ -1,0 +1,214 @@
+# Second region (D15): the same code, its own ledger on five Patroni nodes,
+# its own bank. Started only for the geography scenarios:
+#   docker compose -f docker-compose.yml -f docker-compose.region-b.yml --profile region-b up -d
+# Region b lives on its own network; the bridge and region a's gateway are on
+# both. Cutting the bridge off the region_b network is the partition between
+# regions (Zoom 6).
+
+x-service-b: &service-b
+  restart: unless-stopped
+  profiles: ["region-b"]
+  networks: [region_b]
+  healthcheck:
+    test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/health')"]
+    interval: 2s
+    timeout: 2s
+    retries: 60
+
+x-build-b: &build-b
+  context: ../..
+  dockerfile: Dockerfile
+
+x-patroni-b: &patroni-b
+  build:
+    context: ../rehearsal
+    dockerfile: Dockerfile.patroni
+  image: rehearsal-patroni:17
+  pull_policy: build
+  profiles: ["region-b"]
+  networks: [region_b]
+  depends_on: [etcd-b1, etcd-b2, etcd-b3]
+  healthcheck:
+    test: ["CMD", "curl", "-fs", "http://localhost:8008/health"]
+    interval: 2s
+    timeout: 2s
+    retries: 90
+
+networks:
+  region_b: {}
+
+services:
+  etcd-b1:
+    image: quay.io/coreos/etcd:v3.5.17
+    profiles: ["region-b"]
+    networks: [region_b]
+    command:
+      - etcd
+      - --name=etcd-b1
+      - --data-dir=/etcd-data
+      - --listen-client-urls=http://0.0.0.0:2379
+      - --advertise-client-urls=http://etcd-b1:2379
+      - --listen-peer-urls=http://0.0.0.0:2380
+      - --initial-advertise-peer-urls=http://etcd-b1:2380
+      - --initial-cluster=etcd-b1=http://etcd-b1:2380,etcd-b2=http://etcd-b2:2380,etcd-b3=http://etcd-b3:2380
+      - --initial-cluster-state=new
+      - --initial-cluster-token=region-b
+
+  etcd-b2:
+    image: quay.io/coreos/etcd:v3.5.17
+    profiles: ["region-b"]
+    networks: [region_b]
+    command:
+      - etcd
+      - --name=etcd-b2
+      - --data-dir=/etcd-data
+      - --listen-client-urls=http://0.0.0.0:2379
+      - --advertise-client-urls=http://etcd-b2:2379
+      - --listen-peer-urls=http://0.0.0.0:2380
+      - --initial-advertise-peer-urls=http://etcd-b2:2380
+      - --initial-cluster=etcd-b1=http://etcd-b1:2380,etcd-b2=http://etcd-b2:2380,etcd-b3=http://etcd-b3:2380
+      - --initial-cluster-state=new
+      - --initial-cluster-token=region-b
+
+  etcd-b3:
+    image: quay.io/coreos/etcd:v3.5.17
+    profiles: ["region-b"]
+    networks: [region_b]
+    command:
+      - etcd
+      - --name=etcd-b3
+      - --data-dir=/etcd-data
+      - --listen-client-urls=http://0.0.0.0:2379
+      - --advertise-client-urls=http://etcd-b3:2379
+      - --listen-peer-urls=http://0.0.0.0:2380
+      - --initial-advertise-peer-urls=http://etcd-b3:2380
+      - --initial-cluster=etcd-b1=http://etcd-b1:2380,etcd-b2=http://etcd-b2:2380,etcd-b3=http://etcd-b3:2380
+      - --initial-cluster-state=new
+      - --initial-cluster-token=region-b
+
+  ledger-b-pg1:
+    <<: *patroni-b
+    container_name: ledger-b-pg1
+    hostname: ledger-b-pg1
+    environment:
+      PATRONI_SCOPE: ledger-b
+      PATRONI_NAME: b-pg1
+      PATRONI_RESTAPI_CONNECT_ADDRESS: ledger-b-pg1:8008
+      PATRONI_POSTGRESQL_CONNECT_ADDRESS: ledger-b-pg1:5432
+      PATRONI_ETCD3_HOSTS: etcd-b1:2379,etcd-b2:2379,etcd-b3:2379
+    ports: ["5561:5432"]
+
+  ledger-b-pg2:
+    <<: *patroni-b
+    container_name: ledger-b-pg2
+    hostname: ledger-b-pg2
+    environment:
+      PATRONI_SCOPE: ledger-b
+      PATRONI_NAME: b-pg2
+      PATRONI_RESTAPI_CONNECT_ADDRESS: ledger-b-pg2:8008
+      PATRONI_POSTGRESQL_CONNECT_ADDRESS: ledger-b-pg2:5432
+      PATRONI_ETCD3_HOSTS: etcd-b1:2379,etcd-b2:2379,etcd-b3:2379
+    ports: ["5562:5432"]
+
+  ledger-b-pg3:
+    <<: *patroni-b
+    container_name: ledger-b-pg3
+    hostname: ledger-b-pg3
+    environment:
+      PATRONI_SCOPE: ledger-b
+      PATRONI_NAME: b-pg3
+      PATRONI_RESTAPI_CONNECT_ADDRESS: ledger-b-pg3:8008
+      PATRONI_POSTGRESQL_CONNECT_ADDRESS: ledger-b-pg3:5432
+      PATRONI_ETCD3_HOSTS: etcd-b1:2379,etcd-b2:2379,etcd-b3:2379
+    ports: ["5563:5432"]
+
+  ledger-b-pg4:
+    <<: *patroni-b
+    container_name: ledger-b-pg4
+    hostname: ledger-b-pg4
+    environment:
+      PATRONI_SCOPE: ledger-b
+      PATRONI_NAME: b-pg4
+      PATRONI_RESTAPI_CONNECT_ADDRESS: ledger-b-pg4:8008
+      PATRONI_POSTGRESQL_CONNECT_ADDRESS: ledger-b-pg4:5432
+      PATRONI_ETCD3_HOSTS: etcd-b1:2379,etcd-b2:2379,etcd-b3:2379
+    ports: ["5564:5432"]
+
+  ledger-b-pg5:
+    <<: *patroni-b
+    container_name: ledger-b-pg5
+    hostname: ledger-b-pg5
+    environment:
+      PATRONI_SCOPE: ledger-b
+      PATRONI_NAME: b-pg5
+      PATRONI_RESTAPI_CONNECT_ADDRESS: ledger-b-pg5:8008
+      PATRONI_POSTGRESQL_CONNECT_ADDRESS: ledger-b-pg5:5432
+      PATRONI_ETCD3_HOSTS: etcd-b1:2379,etcd-b2:2379,etcd-b3:2379
+    ports: ["5565:5432"]
+
+  ledger-b:
+    <<: *service-b
+    build: { <<: *build-b, args: { SERVICE: ledger } }
+    environment:
+      LEDGER_BACKEND: postgres
+      LEDGER_DSN: postgresql://postgres:postgres@ledger-b-pg1:5432,ledger-b-pg2:5432,ledger-b-pg3:5432,ledger-b-pg4:5432,ledger-b-pg5:5432/postgres?target_session_attrs=read-write
+      LEDGER_COMMAND_TIMEOUT_S: "3"
+    ports: ["8191:8000"]
+    depends_on:
+      ledger-b-pg1: { condition: service_healthy }
+      ledger-b-pg2: { condition: service_healthy }
+      ledger-b-pg3: { condition: service_healthy }
+      ledger-b-pg4: { condition: service_healthy }
+      ledger-b-pg5: { condition: service_healthy }
+
+  ext-sim-b:
+    <<: *service-b
+    build: { <<: *build-b, args: { SERVICE: ext_sim } }
+    environment:
+      BANK_DB: /data/bank.db
+      FAULTS_ENABLED: "1"
+    ports: ["8190:8000"]
+
+  payments-b:
+    <<: *service-b
+    build: { <<: *build-b, args: { SERVICE: payments } }
+    environment:
+      REGION: b
+      LEDGER_URL: http://ledger-b:8000
+      BANK_URL: http://ext-sim-b:8000
+      ETCD_ENDPOINTS: http://etcd-b1:2379,http://etcd-b2:2379,http://etcd-b3:2379
+      FAULTS_ENABLED: "1"
+    depends_on:
+      ledger-b: { condition: service_healthy }
+      ext-sim-b: { condition: service_healthy }
+
+  gateway-b:
+    <<: *service-b
+    build: { <<: *build-b, args: { SERVICE: gateway } }
+    environment:
+      PAYMENTS_URL: http://payments-b:8000
+      API_KEYS: test-merchant-key
+    ports: ["8180:8000"]
+    depends_on: { payments-b: { condition: service_healthy } }
+
+  region-bridge:
+    <<: *service-b
+    container_name: region-bridge
+    build: { <<: *build-b, args: { SERVICE: region_bridge } }
+    networks: [default, region_b]
+    environment:
+      KAFKA_BOOTSTRAP: kafka:9092
+      VALKEY_URL: redis://valkey:6379/0
+      HOME_PAYMENTS_URL: http://payments:8000
+      REGIONS: '{"b": "http://payments-b:8000"}'
+    ports: ["8196:8000"]
+    depends_on:
+      kafka-init: { condition: service_completed_successfully }
+      payments-b: { condition: service_healthy }
+
+  # Region a's gateway also reaches region b, to send each payment to the
+  # region of its merchant (D15).
+  gateway:
+    networks: [default, region_b]
+    environment:
+      REGION_GATEWAYS: '{"b": "http://gateway-b:8000"}'

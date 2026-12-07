@@ -24,7 +24,13 @@ from paycore.contracts import (
     Posting,
     ProviderResult,
 )
-from paycore.errors import InvalidTransitionError, NotFoundError, ProviderDeclinedError
+from paycore.errors import (
+    AccountClosedError,
+    InvalidTransitionError,
+    NotFoundError,
+    ProviderDeclinedError,
+)
+from paycore.events import TOPIC_INTERREGION, InterregionTransfer, OutboxEvent
 from paycore.faults import Breakpoints
 from paycore.locks import LockPort
 from paycore.ports import LedgerPort, ProviderPort
@@ -68,6 +74,7 @@ class PaymentOrchestrator:
         self._lock_ttl_s = lock_ttl_s
         self.clock_skew_s = 0.0
         self.quote_secret = "quote-secret"
+        self.region = "a"
         self.quote_ttl_s = 60.0
         self.paused_after_lock_s = 0.0
         self.last_fraud_reason: str | None = None
@@ -417,6 +424,95 @@ class PaymentOrchestrator:
                 postings,
                 fences=fences,
                 funded_account=account,
+            )
+
+    async def send_to_region(
+        self, from_merchant: str, to_merchant: str, to_region: str, amount: int, key: str
+    ) -> InterregionTransfer:
+        """Move money to an account of another region (D9, D15).
+
+        Here, in one local transaction: debit the sender into the in-transit
+        account and write the event to the outbox. The bridge carries it to the
+        other region through a persistent queue; under a partition it waits.
+        """
+        transfer = InterregionTransfer(
+            event_id=f"interregion:{key}",
+            key=key,
+            from_region=self.region,
+            to_region=to_region,
+            from_merchant=from_merchant,
+            to_merchant=to_merchant,
+            amount_cents=amount,
+        )
+        sender = f"merchant:{from_merchant}"
+        async with self.locked(sender) as fences:
+            await self._ledger.post_transfer(
+                key,
+                f"interregion-out:{key}",
+                [
+                    Posting(account_id=sender, direction=Direction.DEBIT, amount_cents=amount),
+                    Posting(
+                        account_id=f"interregion:out:{to_region}",
+                        direction=Direction.CREDIT,
+                        amount_cents=amount,
+                    ),
+                ],
+                fences=fences,
+                funded_account=sender,
+                event=OutboxEvent(
+                    topic=TOPIC_INTERREGION, key=key, payload=transfer.model_dump(mode="json")
+                ),
+            )
+        return transfer
+
+    async def receive_from_region(self, transfer: InterregionTransfer) -> str:
+        """Credit an account of this region with money sent from another, once per key.
+
+        Raises:
+            AccountClosedError: the receiving account does not accept money.
+        """
+        if transfer.to_merchant.startswith("closed-"):
+            raise AccountClosedError(transfer.to_merchant)
+        receiver = f"merchant:{transfer.to_merchant}"
+        async with self.locked(receiver) as fences:
+            return await self._ledger.post_transfer(
+                f"in:{transfer.key}",
+                f"interregion-in:{transfer.key}",
+                [
+                    Posting(
+                        account_id=f"interregion:in:{transfer.from_region}",
+                        direction=Direction.DEBIT,
+                        amount_cents=transfer.amount_cents,
+                    ),
+                    Posting(
+                        account_id=receiver,
+                        direction=Direction.CREDIT,
+                        amount_cents=transfer.amount_cents,
+                    ),
+                ],
+                fences=fences,
+            )
+
+    async def compensate_region_transfer(self, transfer: InterregionTransfer) -> str:
+        """The other region refused: give the money back to the sender (D9)."""
+        sender = f"merchant:{transfer.from_merchant}"
+        async with self.locked(sender) as fences:
+            return await self._ledger.post_transfer(
+                f"back:{transfer.key}",
+                f"interregion-back:{transfer.key}",
+                [
+                    Posting(
+                        account_id=f"interregion:out:{transfer.to_region}",
+                        direction=Direction.DEBIT,
+                        amount_cents=transfer.amount_cents,
+                    ),
+                    Posting(
+                        account_id=sender,
+                        direction=Direction.CREDIT,
+                        amount_cents=transfer.amount_cents,
+                    ),
+                ],
+                fences=fences,
             )
 
     async def get(self, payment_id: str) -> PaymentView:

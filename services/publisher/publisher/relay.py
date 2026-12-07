@@ -5,12 +5,13 @@ in between publishes it again on the next pass: a duplicate, never a gap.
 Consumers are idempotent, so a duplicate is harmless (D3).
 """
 
+import json
 from typing import Protocol
 
 import httpx
 
 from paycore.bus import EventBusPort
-from paycore.events import TOPIC_PAYMENTS, PaymentEvent
+from paycore.events import OutboxEvent
 from paycore.faults import Breakpoints
 
 AFTER_PUBLISH = "publisher.after_publish"
@@ -19,7 +20,7 @@ AFTER_PUBLISH = "publisher.after_publish"
 class OutboxSource(Protocol):
     """Where the relay reads events and records what it published."""
 
-    async def pending_events(self, limit: int = 100) -> list[PaymentEvent]:
+    async def pending_events(self, limit: int = 100) -> list[OutboxEvent]:
         """Events not yet published, in log order."""
         ...
 
@@ -35,11 +36,11 @@ class HttpOutbox:
         """Keep the client that reaches the ledger."""
         self._client = client
 
-    async def pending_events(self, limit: int = 100) -> list[PaymentEvent]:
+    async def pending_events(self, limit: int = 100) -> list[OutboxEvent]:
         """Events not yet published, in log order."""
         response = await self._client.get("/outbox/pending", params={"limit": limit})
         response.raise_for_status()
-        return [PaymentEvent.model_validate(item) for item in response.json()]
+        return [OutboxEvent.model_validate(item) for item in response.json()]
 
     async def mark_published(self, seqs: list[int]) -> None:
         """Record that the events with ``seqs`` reached the bus."""
@@ -63,9 +64,7 @@ class Relay:
         """Publish one batch; return how many events it published."""
         events = await self._outbox.pending_events(limit)
         for event in events:
-            await self._bus.publish(
-                TOPIC_PAYMENTS, event.payment_id, event.model_dump_json().encode()
-            )
+            await self._bus.publish(event.topic, event.key, json.dumps(event.payload).encode())
             self.published += 1
         if events:
             self.breakpoints.hit(AFTER_PUBLISH)

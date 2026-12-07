@@ -4,7 +4,7 @@ VENV   ?= .venv
 BIN    := $(VENV)/bin
 
 .DEFAULT_GOAL := help
-.PHONY: help install lint format test test-unit test-memory test-postgres pg-up pg-down up down test-scenarios stats rehearsal rehearsal-down report clean
+.PHONY: help up-regions down-regions install lint format test test-load test-unit test-memory test-postgres pg-up pg-down up down test-scenarios stats rehearsal rehearsal-down report clean
 
 help: ## List the available commands
 	@grep -E '^[a-z-]+:.*##' $(MAKEFILE_LIST) | awk 'BEGIN {FS = ":.*## "}; {printf "  %-14s %s\n", $$1, $$2}'
@@ -24,6 +24,9 @@ format: ## Rewrite the files in the project format
 
 test: ## Run every test level available without containers
 	$(BIN)/pytest -v
+
+test-load: ## Zoom 5: measure R = S / (1 - U) in process (about a minute)
+	$(BIN)/pytest -v -m load tests/memory
 
 test-unit: ## Run the local rules only (state machine, double entry)
 	$(BIN)/pytest -v tests/unit
@@ -50,6 +53,14 @@ pg-down: ## Stop the PostgreSQL used by the adapter tests
 
 test-postgres: ## Run the ledger store tests against PostgreSQL (needs make pg-up)
 	LEDGER_DSN=$(PG_DSN) $(BIN)/pytest -v tests/integration
+
+REGIONS := $(COMPOSE) -f infra/compose/docker-compose.region-b.yml --profile region-b
+
+up-regions: ## Start the platform plus the second region and the bridge (Zoom 6)
+	$(REGIONS) up -d --build --wait
+
+down-regions: ## Stop both regions and remove their volumes
+	$(REGIONS) down -v
 
 up: ## Build and start the whole platform in containers
 	$(COMPOSE) up -d --build --wait

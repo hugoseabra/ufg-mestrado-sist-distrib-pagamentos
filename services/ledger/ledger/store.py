@@ -26,7 +26,7 @@ from paycore.errors import (
     StaleLockError,
     UnbalancedTransactionError,
 )
-from paycore.events import PaymentEvent
+from paycore.events import OutboxEvent
 from paycore.states import PaymentState, assert_transition
 
 
@@ -49,7 +49,7 @@ class InMemoryLedgerStore:
         self._keys: dict[str, _KeyRecord] = {}
         self._authorize_key: dict[str, str] = {}
         self._updated_at: dict[str, float] = {}
-        self._outbox: list[PaymentEvent] = []
+        self._outbox: list[OutboxEvent] = []
         self._fences: dict[str, int] = {}
         self._transfers: dict[str, str] = {}
         self._days: dict[str, DayClose] = {}
@@ -159,8 +159,7 @@ class InMemoryLedgerStore:
         self._payments[payment_id] = updated
         self._updated_at[payment_id] = time.monotonic()
         # The event is written with the change, never after it (D12).
-        event = PaymentEvent.of(updated)
-        self._outbox.append(event.model_copy(update={"seq": len(self._outbox) + 1}))
+        self._emit(OutboxEvent.of_payment(updated))
         return updated
 
     def _check_fences(self, fences: dict[str, int] | None) -> None:
@@ -178,8 +177,12 @@ class InMemoryLedgerStore:
         postings: list[Posting],
         fences: dict[str, int] | None = None,
         funded_account: str | None = None,
+        event: OutboxEvent | None = None,
     ) -> str:
-        """Post a transaction outside any payment, once per key; return its id."""
+        """Post a transaction outside any payment, once per key; return its id.
+
+        ``event``, if given, is written to the outbox with the transaction (D12).
+        """
         if idempotency_key in self._transfers:
             return self._transfers[idempotency_key]
         if idempotency_key in self._keys:
@@ -196,6 +199,8 @@ class InMemoryLedgerStore:
         self._check_fences(fences)
         self.post_transaction(transaction_id, postings)
         self._transfers[idempotency_key] = transaction_id
+        if event is not None:
+            self._emit(event)
         return transaction_id
 
     async def balance(self, account_id: str) -> int:
@@ -249,7 +254,14 @@ class InMemoryLedgerStore:
         """Return every payment."""
         return list(self._payments.values())
 
-    async def pending_events(self, limit: int = 100) -> list[PaymentEvent]:
+    def _emit(self, event: OutboxEvent) -> None:
+        """Write one event to the outbox, numbered in log order."""
+        seq = len(self._outbox) + 1
+        self._outbox.append(
+            event.model_copy(update={"seq": seq, "payload": {**event.payload, "seq": seq}})
+        )
+
+    async def pending_events(self, limit: int = 100) -> list[OutboxEvent]:
         """Events not yet published, in log order."""
         return [e for e in self._outbox if e.seq not in self._published][:limit]
 

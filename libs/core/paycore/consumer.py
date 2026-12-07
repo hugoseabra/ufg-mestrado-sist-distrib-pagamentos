@@ -17,6 +17,15 @@ from paycore.events import TOPIC_DEAD, TOPIC_RETRY
 Handler = Callable[[dict], Awaitable[None]]
 
 
+class RetryLaterError(Exception):
+    """The handler cannot work now (the other side is unreachable): keep the message.
+
+    The consumer stops the batch, commits what it applied before, and reads
+    the same message again later. Nothing goes to the retry topic: the message
+    waits in the queue as long as needed (D15).
+    """
+
+
 class IdempotentConsumer:
     """Applies each event at most once per group, at least once overall."""
 
@@ -41,14 +50,24 @@ class IdempotentConsumer:
         self.applied = 0
         self.skipped = 0
         self.dead = 0
+        self.waiting = False
 
     async def poll_once(self, max_records: int = 100) -> int:
-        """Process one batch; return how many records it read."""
+        """Process one batch; return how many records it applied."""
         records = await self._source.fetch(max_records)
+        done = []
         for record in records:
-            await self._process(record)
-        await self._source.commit(records)
-        return len(records)
+            try:
+                await self._process(record)
+            except RetryLaterError:
+                await self._source.commit(done)
+                await self._source.rewind(record)
+                self.waiting = True
+                return 0
+            done.append(record)
+        await self._source.commit(done)
+        self.waiting = False
+        return len(done)
 
     async def drain(self) -> None:
         """Process until nothing is left (memory level and tests)."""
@@ -68,6 +87,8 @@ class IdempotentConsumer:
             return
         try:
             await self._handler(event)
+        except RetryLaterError:
+            raise
         except Exception:  # noqa: BLE001 - any failure of the handler is retried
             await self._retry_or_bury(record.key, event)
             return

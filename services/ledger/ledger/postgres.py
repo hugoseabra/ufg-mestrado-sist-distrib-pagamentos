@@ -32,7 +32,7 @@ from paycore.errors import (
     StaleLockError,
     UnbalancedTransactionError,
 )
-from paycore.events import PaymentEvent
+from paycore.events import OutboxEvent
 from paycore.states import PaymentState, assert_transition
 
 _MIGRATIONS = [
@@ -41,6 +41,7 @@ _MIGRATIONS = [
     "003_holds.sql",
     "004_fences.sql",
     "005_day_close.sql",
+    "006_outbox_topics.sql",
 ]
 
 
@@ -266,10 +267,7 @@ class PostgresLedgerStore:
             )
             view = _view(updated)
             # The event is written with the change, in the same transaction (D12).
-            await conn.execute(
-                "INSERT INTO outbox (event) VALUES ($1::jsonb)",
-                PaymentEvent.of(view).model_dump_json(),
-            )
+            await _emit(conn, OutboxEvent.of_payment(view))
         return view
 
     @_resilient
@@ -296,8 +294,12 @@ class PostgresLedgerStore:
         postings: list[Posting],
         fences: dict[str, int] | None = None,
         funded_account: str | None = None,
+        event: OutboxEvent | None = None,
     ) -> str:
-        """Post a transaction outside any payment, once per key; return its id."""
+        """Post a transaction outside any payment, once per key; return its id.
+
+        ``event``, if given, is written to the outbox in the same transaction (D12).
+        """
         _check_balanced(postings)
         async with self._pool.acquire() as conn, conn.transaction():
             claimed = await conn.fetchval(
@@ -324,6 +326,8 @@ class PostgresLedgerStore:
                 if await _balance(conn, funded_account) < debit:
                     raise InsufficientFundsError(funded_account)
             await _insert_entries(conn, transaction_id, postings, None)
+            if event is not None:
+                await _emit(conn, event)
         return transaction_id
 
     @_resilient
@@ -387,13 +391,20 @@ class PostgresLedgerStore:
         return [_view(r) for r in await self._pool.fetch("SELECT * FROM payments")]
 
     @_resilient
-    async def pending_events(self, limit: int = 100) -> list[PaymentEvent]:
+    async def pending_events(self, limit: int = 100) -> list[OutboxEvent]:
         """Unpublished events in log order: may be published twice, never skipped."""
         rows = await self._pool.fetch(
-            "SELECT seq, event FROM outbox WHERE NOT published ORDER BY seq LIMIT $1", limit
+            "SELECT seq, topic, key, event FROM outbox WHERE NOT published ORDER BY seq LIMIT $1",
+            limit,
         )
         return [
-            PaymentEvent.model_validate({**json.loads(r["event"]), "seq": r["seq"]}) for r in rows
+            OutboxEvent(
+                seq=r["seq"],
+                topic=r["topic"],
+                key=r["key"],
+                payload={**json.loads(r["event"]), "seq": r["seq"]},
+            )
+            for r in rows
         ]
 
     @_resilient
@@ -491,4 +502,14 @@ async def _balance(conn: asyncpg.Connection, account_id: str) -> int:
         "SELECT COALESCE(SUM(CASE direction WHEN 'credit' THEN amount_cents"
         " ELSE -amount_cents END), 0) FROM entries WHERE account_id = $1",
         account_id,
+    )
+
+
+async def _emit(conn: asyncpg.Connection, event: OutboxEvent) -> None:
+    """Write one event to the outbox inside the caller's transaction."""
+    await conn.execute(
+        "INSERT INTO outbox (topic, key, event) VALUES ($1, $2, $3::jsonb)",
+        event.topic,
+        event.key,
+        json.dumps(event.payload),
     )

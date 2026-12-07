@@ -48,6 +48,7 @@ _orchestrator = PaymentOrchestrator(
     ),
     lock_ttl_s=float(os.environ.get("LOCK_TTL_S", "5")),
 )
+_orchestrator.region = os.environ.get("REGION", "a")
 _orchestrator.quote_secret = os.environ.get("QUOTE_SECRET", "quote-secret")
 _orchestrator.quote_ttl_s = float(os.environ.get("QUOTE_TTL_S", "60"))
 app = create_app(_orchestrator, resolver=PendingResolver(_ledger, _orchestrator))

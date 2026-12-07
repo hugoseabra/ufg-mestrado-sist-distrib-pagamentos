@@ -76,6 +76,7 @@ class Platform:
     antifraud: httpx.AsyncClient
     integration: httpx.AsyncClient
     router: ProviderRouter
+    payments: httpx.AsyncClient
     locks: InMemoryLocks
 
     async def drain(self) -> None:
@@ -97,7 +98,7 @@ def _in_process(app, stack: AsyncExitStack, name: str) -> httpx.AsyncClient:
     return client
 
 
-def build_platform(stack: AsyncExitStack) -> Platform:
+def build_platform(stack: AsyncExitStack, region: str = "a") -> Platform:
     """Start every service and connect them the way the deployment does."""
     bank = Bank()
     bank_faults = BankFaults()
@@ -142,6 +143,7 @@ def build_platform(stack: AsyncExitStack) -> Platform:
         breakpoints=payments_breakpoints,
         fraud=HttpFraud(antifraud, timeout_s=0.1, fail_open_max_cents=FAIL_OPEN_MAX_CENTS),
     )
+    orchestrator.region = region
     resolver = PendingResolver(orchestrator._ledger, orchestrator)
     payments = _in_process(
         create_payments_app(orchestrator, resolver=resolver, faults_enabled=True),
@@ -218,4 +220,5 @@ def build_platform(stack: AsyncExitStack) -> Platform:
         locks=locks,
         integration=integration,
         router=router,
+        payments=payments,
     )

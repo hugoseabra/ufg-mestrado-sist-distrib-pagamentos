@@ -44,21 +44,23 @@ pythonpath = [
     "services/antifraud",
     "services/integration",
     "services/reconciliation",
+    "services/region_bridge",
     "tests",
 ]
 testpaths = ["tests"]
-addopts = "-ra -m 'not scenario and not rehearsal'"
+addopts = "-ra -m 'not scenario and not rehearsal and not load'"
 markers = [
     "postgres: needs a PostgreSQL reachable at LEDGER_DSN",
     "scenario: needs the docker compose stack",
     "rehearsal: needs the Patroni rehearsal stack",
     "etcd: needs an etcd reachable at ETCD_ENDPOINTS",
+    "load: measures response times under load (slow)",
 ]
 
 [tool.ruff]
 line-length = 100
 target-version = "py313"
-src = ["libs/core", "libs/sdk", "services/ledger", "services/payments", "services/gateway", "services/ext_sim", "services/publisher", "services/notifications", "services/read_views", "services/fraud_analytics", "services/antifraud", "services/integration", "services/reconciliation", "tests"]
+src = ["libs/core", "libs/sdk", "services/ledger", "services/payments", "services/gateway", "services/ext_sim", "services/publisher", "services/notifications", "services/read_views", "services/fraud_analytics", "services/antifraud", "services/integration", "services/reconciliation", "services/region_bridge", "tests"]
 
 [tool.ruff.lint]
 # E/F: errors, I: import order, B: likely bugs, UP: modern syntax, D: docstrings.

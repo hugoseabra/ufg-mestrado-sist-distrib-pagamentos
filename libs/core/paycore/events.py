@@ -13,6 +13,7 @@ TOPIC_PAYMENTS = "payments.events"
 TOPIC_RETRY = "payments.events.retry"
 TOPIC_DEAD = "payments.events.dead"
 TOPIC_FRAUD = "fraud.alerts"
+TOPIC_INTERREGION = "interregion.transfers"
 
 
 class PaymentEvent(BaseModel):
@@ -45,6 +46,35 @@ class PaymentEvent(BaseModel):
             captured_cents=view.captured_cents,  # type: ignore[attr-defined]
             refunded_cents=view.refunded_cents,  # type: ignore[attr-defined]
         )
+
+
+class OutboxEvent(BaseModel):
+    """One row of the ledger's outbox: what to publish, where, under which key."""
+
+    seq: int = 0
+    topic: str
+    key: str
+    payload: dict
+
+    @classmethod
+    def of_payment(cls, view: object) -> "OutboxEvent":
+        """The outbox row of a payment's state change."""
+        event = PaymentEvent.of(view)
+        return cls(
+            topic=TOPIC_PAYMENTS, key=event.payment_id, payload=event.model_dump(mode="json")
+        )
+
+
+class InterregionTransfer(BaseModel):
+    """Money leaving this region for an account of another region (D9, D15)."""
+
+    event_id: str
+    key: str
+    from_region: str
+    to_region: str
+    from_merchant: str
+    to_merchant: str
+    amount_cents: int
 
 
 class FraudAlert(BaseModel):

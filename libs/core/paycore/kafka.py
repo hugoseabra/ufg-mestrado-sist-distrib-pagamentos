@@ -61,6 +61,10 @@ class KafkaConsumer:
             for m in messages
         ]
 
+    async def rewind(self, record: Record) -> None:
+        """Move the position back to ``record``: it is fetched again next time."""
+        self._consumer.seek(TopicPartition(record.topic, record.partition), record.offset)
+
     async def commit(self, records: list[Record]) -> None:
         """Commit, per partition, the offset after the last processed record."""
         offsets: dict[TopicPartition, int] = {}

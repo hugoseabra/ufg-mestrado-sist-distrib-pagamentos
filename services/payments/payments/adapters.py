@@ -25,6 +25,7 @@ from paycore.errors import (
     StaleLockError,
     UnbalancedTransactionError,
 )
+from paycore.events import OutboxEvent
 from paycore.states import PaymentState
 
 _CONFLICTS = {
@@ -125,6 +126,7 @@ class HttpLedger:
         postings: list[Posting],
         fences: dict[str, int] | None = None,
         funded_account: str | None = None,
+        event: OutboxEvent | None = None,
     ) -> str:
         """Post a transaction outside any payment, once per key; return its id."""
         request = TransferRequest(
@@ -133,6 +135,7 @@ class HttpLedger:
             postings=postings,
             fences=fences,
             funded_account=funded_account,
+            event=event,
         )
         response = await self._client.post("/transfers", json=request.model_dump())
         _raise_domain_error(response)

@@ -4,6 +4,7 @@ It authenticates the merchant, enforces the contract rule that every request
 that moves money carries an idempotency key, and forwards the request.
 """
 
+import json
 import os
 
 import httpx
@@ -21,8 +22,13 @@ def create_app(
     api_keys: set[str],
     breakpoints: Breakpoints | None = None,
     faults_enabled: bool | None = None,
+    regions: dict[str, httpx.AsyncClient] | None = None,
 ) -> FastAPI:
     """Build the gateway in front of the payment service.
+
+    ``regions`` maps other regions to their gateways: a payment for a merchant
+    of another region (``"b-shop"`` lives in region ``b``) is sent there, to the
+    region of the account, not the client's (D15).
 
     With ``faults_enabled`` (default: ``FAULTS_ENABLED=1``) a test can arm
     ``gateway.drop_reply``: the request is executed but its reply is lost (504).
@@ -45,6 +51,15 @@ def create_app(
         """Answer the container healthcheck."""
         return {"status": "ok"}
 
+    @app.get("/work")
+    async def work(request: Request) -> Response:
+        """Zoom 5: forward one unit of work to a payments replica."""
+        if request.headers.get(API_KEY_HEADER) not in api_keys:
+            return JSONResponse({"detail": "unknown API key"}, status_code=401)
+        upstream = await payments.get("/internal/work")
+        return Response(content=upstream.content, status_code=upstream.status_code)
+
+    @app.api_route("/interregion/transfers", methods=["POST"])
     @app.api_route("/quotes", methods=["POST"])
     @app.api_route("/payouts", methods=["POST"])
     @app.api_route("/payments", methods=["POST"])
@@ -57,13 +72,20 @@ def create_app(
         moves_money = request.method == "POST" and request.url.path != "/quotes"
         if moves_money and not key:
             return JSONResponse({"detail": "Idempotency-Key header is required"}, status_code=400)
+        target = payments
+        if regions and request.method == "POST" and request.url.path == "/payments":
+            merchant = json.loads(await request.body() or b"{}").get("merchant_id", "")
+            home = merchant.split("-", 1)[0]
+            if home in regions:
+                target = regions[home]
         try:
-            upstream = await payments.request(
+            upstream = await target.request(
                 request.method,
                 request.url.path,
                 content=await request.body(),
                 headers={
                     "content-type": "application/json",
+                    API_KEY_HEADER: request.headers.get(API_KEY_HEADER, ""),
                     **({IDEMPOTENCY_HEADER: key} if key else {}),
                 },
             )

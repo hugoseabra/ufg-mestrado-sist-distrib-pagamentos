@@ -39,6 +39,10 @@ class ConsumerPort(Protocol):
         """Mark ``records`` as processed; they are not delivered again."""
         ...
 
+    async def rewind(self, record: Record) -> None:
+        """Deliver ``record`` (and what follows it) again on the next fetch."""
+        ...
+
 
 @dataclass
 class InMemoryBus:
@@ -72,6 +76,9 @@ class InMemoryConsumer:
             start = self.bus.offsets.get((self.group, topic), 0)
             out.extend(self.bus.topics.get(topic, [])[start : start + max_records - len(out)])
         return out
+
+    async def rewind(self, record: Record) -> None:
+        """Nothing to do: fetch always starts at the committed offset."""
 
     async def commit(self, records: list[Record]) -> None:
         """Advance the group's offset past ``records``."""

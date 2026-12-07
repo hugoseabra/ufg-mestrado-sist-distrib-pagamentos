@@ -15,6 +15,7 @@ from paycore.contracts import (
     ProviderResult,
     StuckPayment,
 )
+from paycore.events import OutboxEvent
 from paycore.states import PaymentState
 
 
@@ -60,6 +61,7 @@ class LedgerPort(Protocol):
         postings: list[Posting],
         fences: dict[str, int] | None = None,
         funded_account: str | None = None,
+        event: OutboxEvent | None = None,
     ) -> str:
         """Post a transaction outside any payment, once per key; return its id."""
         ...

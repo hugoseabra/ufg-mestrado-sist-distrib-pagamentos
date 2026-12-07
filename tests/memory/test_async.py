@@ -36,7 +36,7 @@ async def test_every_change_is_written_to_the_outbox_with_it(platform: Platform)
 
     events = await platform.ledger_store.pending_events()
 
-    assert [(e.type, e.payment_id) for e in events] == [
+    assert [(e.payload["type"], e.key) for e in events] == [
         ("payment.authorized", payment_id),
         ("payment.captured", payment_id),
     ]
@@ -90,7 +90,7 @@ async def test_out_of_order_events_end_as_the_ledger(platform: Platform):
     events = await platform.ledger_store.pending_events()
 
     for event in reversed(events):  # captured first, then authorized
-        await platform.projector.handle(json.loads(event.model_dump_json()))
+        await platform.projector.handle(event.payload)
 
     [row] = await platform.projector.views.payments_of("rides")
     ledger = await platform.ledger_store.get_payment(payment_id)

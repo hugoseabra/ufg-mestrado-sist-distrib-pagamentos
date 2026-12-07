@@ -349,12 +349,12 @@ async def test_outbox_written_with_each_change(store):
     pid = payment.payment_id
     await store.transition(pid, PaymentState.AUTHORIZED, payment.idempotency_key, "h", [])
 
-    mine = [e for e in await store.pending_events(1_000_000) if e.payment_id == pid]
-    assert [e.event_id for e in mine] == [f"{pid}:AUTHORIZED"]
+    mine = [e for e in await store.pending_events(1_000_000) if e.key == pid]
+    assert [e.payload["event_id"] for e in mine] == [f"{pid}:AUTHORIZED"]
     assert mine[0].seq <= await store.last_seq()
 
     await store.mark_published([mine[0].seq])
-    assert pid not in {e.payment_id for e in await store.pending_events(1_000_000)}
+    assert pid not in {e.key for e in await store.pending_events(1_000_000)}
 
 
 async def test_stale_lock_token_is_refused(store):

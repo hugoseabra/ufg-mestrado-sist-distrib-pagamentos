@@ -7,6 +7,7 @@ from enum import StrEnum
 
 from pydantic import BaseModel, PositiveInt
 
+from paycore.events import OutboxEvent
 from paycore.states import PaymentState
 
 IDEMPOTENCY_HEADER = "Idempotency-Key"
@@ -99,6 +100,7 @@ class TransferRequest(BaseModel):
     postings: list[Posting]
     fences: dict[str, int] | None = None
     funded_account: str | None = None
+    event: OutboxEvent | None = None
 
 
 class PaymentView(BaseModel):

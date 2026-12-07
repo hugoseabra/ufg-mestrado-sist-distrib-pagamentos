@@ -15,7 +15,7 @@ from paycore.contracts import (
     Posting,
     StuckPayment,
 )
-from paycore.events import PaymentEvent
+from paycore.events import OutboxEvent
 from paycore.states import PaymentState
 
 
@@ -66,7 +66,7 @@ class LedgerStore(Protocol):
         """Return AUTHORIZED payments untouched for more than ``older_than_s``."""
         ...
 
-    async def pending_events(self, limit: int = 100) -> list[PaymentEvent]:
+    async def pending_events(self, limit: int = 100) -> list[OutboxEvent]:
         """Events written to the outbox and not yet published, in log order."""
         ...
 
@@ -85,6 +85,7 @@ class LedgerStore(Protocol):
         postings: list[Posting],
         fences: dict[str, int] | None = None,
         funded_account: str | None = None,
+        event: OutboxEvent | None = None,
     ) -> str:
         """Post a transaction outside any payment, once per key; return its id."""
         ...

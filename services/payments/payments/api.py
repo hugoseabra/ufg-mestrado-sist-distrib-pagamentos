@@ -16,6 +16,7 @@ from paycore.contracts import (
     RefundRequest,
 )
 from paycore.errors import (
+    AccountClosedError,
     IdempotencyConflictError,
     InsufficientFundsError,
     InvalidTransitionError,
@@ -24,7 +25,9 @@ from paycore.errors import (
     ProviderDeclinedError,
     StaleLockError,
 )
+from paycore.events import InterregionTransfer
 from paycore.faults import ArmRequest
+from paycore.load import SingleServer
 from paycore.locks import LockTimeoutError
 from paycore.quotes import QuoteExpiredError, QuoteInvalidError
 from paycore.states import PaymentState
@@ -50,6 +53,15 @@ class QuoteResponse(BaseModel):
     amount_cents: int
     converted_cents: int
     expires_at: float
+
+
+class RegionTransferRequest(BaseModel):
+    """Money from a merchant of this region to a merchant of another."""
+
+    from_merchant: str
+    to_merchant: str
+    to_region: str
+    amount_cents: int
 
 
 class Confirmation(BaseModel):
@@ -118,6 +130,14 @@ def create_app(
             """Test control: disarm every breakpoint of this replica."""
             orchestrator.breakpoints.clear()
             return Response(status_code=204)
+
+    worker = SingleServer(float(os.environ.get("SERVICE_TIME_S", "0.02")))
+
+    @app.get("/internal/work")
+    async def work() -> dict[str, float]:
+        """Zoom 5: one unit of work on this replica's single server (M/M/1)."""
+        await worker.serve()
+        return {"busy_s": worker.busy_s}
 
     if resolver is not None:
 
@@ -199,6 +219,37 @@ def create_app(
         """Lock an exchange rate for a while (D17)."""
         locked, token = await orchestrator.quote(request.pair, request.amount_cents)
         return QuoteResponse(quote=token, **locked.model_dump())
+
+    @app.post("/interregion/transfers", status_code=201)
+    async def send_to_region(
+        request: RegionTransferRequest, idempotency_key: IdempotencyKey
+    ) -> InterregionTransfer:
+        """Send money to another region; it arrives when the bridge delivers it."""
+        try:
+            return await orchestrator.send_to_region(
+                request.from_merchant,
+                request.to_merchant,
+                request.to_region,
+                request.amount_cents,
+                idempotency_key,
+            )
+        except (InsufficientFundsError, StaleLockError, IdempotencyConflictError) as error:
+            raise HTTPException(
+                status_code=409, detail=f"{type(error).__name__}: {error}"
+            ) from error
+
+    @app.post("/internal/interregion/receive")
+    async def receive_from_region(transfer: InterregionTransfer) -> dict[str, str]:
+        """The bridge delivers money sent from another region."""
+        try:
+            return {"transaction_id": await orchestrator.receive_from_region(transfer)}
+        except AccountClosedError as error:
+            raise HTTPException(status_code=409, detail=f"account_closed: {error}") from error
+
+    @app.post("/internal/interregion/compensate")
+    async def compensate(transfer: InterregionTransfer) -> dict[str, str]:
+        """The other region refused: give the money back."""
+        return {"transaction_id": await orchestrator.compensate_region_transfer(transfer)}
 
     @app.post("/internal/confirmations")
     async def confirmation(request: Confirmation) -> PaymentView:

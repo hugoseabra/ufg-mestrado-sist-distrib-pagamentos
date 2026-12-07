@@ -213,7 +213,7 @@ services:
     entrypoint: ["/bin/sh", "-c"]
     command:
       - |
-        for t in payments.events payments.events.retry payments.events.dead fraud.alerts; do
+        for t in payments.events payments.events.retry payments.events.dead fraud.alerts interregion.transfers; do
           /opt/kafka/bin/kafka-topics.sh --bootstrap-server kafka:9092 --create --if-not-exists --topic $$t --partitions 3 --replication-factor 1
         done
 

@@ -23,7 +23,7 @@ from paycore.errors import (
     StaleLockError,
     UnbalancedTransactionError,
 )
-from paycore.events import PaymentEvent
+from paycore.events import OutboxEvent
 
 
 def _conflict(error: Exception) -> HTTPException:
@@ -72,7 +72,7 @@ def create_app(store: LedgerStore) -> FastAPI:
         return await store.stuck(older_than_s)
 
     @app.get("/outbox/pending")
-    async def pending_events(limit: int = 100) -> list[PaymentEvent]:
+    async def pending_events(limit: int = 100) -> list[OutboxEvent]:
         """Events not yet published, in log order."""
         return await store.pending_events(limit)
 
@@ -135,6 +135,7 @@ def create_app(store: LedgerStore) -> FastAPI:
                 request.postings,
                 request.fences,
                 request.funded_account,
+                request.event,
             )
         except (
             IdempotencyConflictError,

@@ -37,5 +37,9 @@ class LedgerUnavailableError(PaymentError):
     """
 
 
+class AccountClosedError(PaymentError):
+    """The receiving account does not accept money (closed, unknown)."""
+
+
 class IdempotencyConflictError(PaymentError):
     """A key already used for a different request or a different operation (D4)."""

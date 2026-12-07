@@ -101,7 +101,9 @@ async def test_duplicate_notice_has_one_effect(platform: Platform):
     payment = await platform.ledger_store.get_payment(accepted["payment_id"])
     assert payment.state is PaymentState.AUTHORIZED
     authorized_events = [
-        e for e in await platform.ledger_store.pending_events() if e.state == "AUTHORIZED"
+        e
+        for e in await platform.ledger_store.pending_events()
+        if e.payload["state"] == "AUTHORIZED"
     ]
     assert len(authorized_events) == 1
 
