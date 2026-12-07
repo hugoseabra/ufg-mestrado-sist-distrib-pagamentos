@@ -4,6 +4,10 @@ Implementação do trabalho final da disciplina de Sistemas Distribuídos (mestr
 
 Os conceitos seguem o livro *Distributed Systems*, 4ª ed., de van Steen e Tanenbaum. O código é todo em inglês; a documentação, em português.
 
+![Uma captura de pagamento atravessando gateway, payments, ledger, integration e o banco simulado, vista no Jaeger](docs/img/12-jaeger-trace.png)
+
+*Uma captura real, vista no Jaeger: o pedido entra pelo `gateway`, o `payments` confere o estado no `ledger`, chama o banco pela `integration` e só então grava o lançamento. São 31 spans em 5 serviços e 31 ms. Mais capturas em [EVIDENCIES.md](EVIDENCIES.md).*
+
 As três perguntas da capa viram invariantes conferidos depois de cada cenário: **foi pago** (todo pagamento chega a um estado final), **uma vez só** (nenhuma chave de idempotência tem dois efeitos; débitos = créditos) e **todos concordam** (as cinco réplicas do livro-razão têm os mesmos lançamentos, na mesma ordem).
 
 > **Evidências:** capturas de execuções reais (viagem, queda do primário, quórum, respostas perdidas, retenção, conciliação, rastro no Jaeger, fórmula de R) e a história de como os testes são feitos estão em [EVIDENCIES.md](EVIDENCIES.md).
