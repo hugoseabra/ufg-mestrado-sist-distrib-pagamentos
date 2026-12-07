@@ -15,6 +15,8 @@ from paycore.contracts import API_KEY_HEADER, IDEMPOTENCY_HEADER
 from paycore.faults import ArmRequest, Breakpoints, SimulatedCrash
 
 DROP_REPLY = "gateway.drop_reply"
+# Set on a request one gateway passes to another region, so that region does not pass it on again.
+FROM_REGION_HEADER = "X-From-Region"
 
 
 def create_app(
@@ -78,17 +80,36 @@ def create_app(
             home = merchant.split("-", 1)[0]
             if home in regions:
                 target = regions[home]
+        headers = {
+            "content-type": "application/json",
+            API_KEY_HEADER: request.headers.get(API_KEY_HEADER, ""),
+            **({IDEMPOTENCY_HEADER: key} if key else {}),
+        }
+        body = await request.body()
         try:
             upstream = await target.request(
-                request.method,
-                request.url.path,
-                content=await request.body(),
-                headers={
-                    "content-type": "application/json",
-                    API_KEY_HEADER: request.headers.get(API_KEY_HEADER, ""),
-                    **({IDEMPOTENCY_HEADER: key} if key else {}),
-                },
+                request.method, request.url.path, content=body, headers=headers
             )
+            # A call that names an existing payment (capture, refund, read) carries no
+            # merchant: if this region does not know the payment, the region that made
+            # it does. Asked once per region, never passed on again.
+            if (
+                upstream.status_code == 404
+                and path
+                and regions
+                and target is payments
+                and FROM_REGION_HEADER not in request.headers
+            ):
+                for other in regions.values():
+                    elsewhere = await other.request(
+                        request.method,
+                        request.url.path,
+                        content=body,
+                        headers={**headers, FROM_REGION_HEADER: "1"},
+                    )
+                    if elsewhere.status_code != 404:
+                        upstream = elsewhere
+                        break
         except httpx.TransportError as error:
             # The replica died or never answered: the client must resend with the same key.
             return JSONResponse({"detail": f"payments unreachable: {error!r}"}, status_code=502)

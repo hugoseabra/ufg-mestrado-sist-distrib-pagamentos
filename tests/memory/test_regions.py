@@ -150,9 +150,19 @@ async def test_payment_goes_to_the_region_of_the_account(regions):
         headers=a.sdk._headers("K-b"),
         json={"merchant_id": "b-shop", "card_token": token, "amount_cents": 1_000},
     )
+    payment_id = response.json()["payment_id"]
+    captured = await gateway.post(
+        f"/payments/{payment_id}/capture",
+        headers=a.sdk._headers("K-b-capture"),
+        json={"amount_cents": 1_000},
+    )
+    read = await gateway.get(f"/payments/{payment_id}", headers=a.sdk._headers(None))
     await gateway.aclose()
 
     assert response.status_code == 201
-    payment_id = response.json()["payment_id"]
     assert (await b.ledger_store.get_payment(payment_id)).merchant_id == "b-shop"
     assert await a.ledger_store.payments() == []
+    # Later calls name only the payment: the gateway finds it in the region that has it.
+    assert captured.status_code == 200, captured.text
+    assert read.json()["state"] == "CAPTURED"
+    assert await b.ledger_store.balance("merchant:b-shop") == 1_000
