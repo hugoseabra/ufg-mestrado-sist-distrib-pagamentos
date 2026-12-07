@@ -45,7 +45,8 @@ CREATE TABLE IF NOT EXISTS holds (
 CREATE TABLE IF NOT EXISTS operations (
     key TEXT PRIMARY KEY,
     kind TEXT NOT NULL,
-    result TEXT NOT NULL
+    result TEXT NOT NULL,
+    amount_cents INTEGER NOT NULL DEFAULT 0
 );
 """
 
@@ -192,7 +193,7 @@ class Bank:
                     "UPDATE holds SET status = 'CAPTURED', captured_cents = ? WHERE hold_id = ?",
                     (amount_cents, hold_id),
                 )
-                self._insert_operation(key, "capture", result)
+                self._insert_operation(key, "capture", result, amount_cents)
             return result
 
     def release(self, key: str, hold_id: str) -> ProviderResult:
@@ -242,8 +243,50 @@ class Bank:
                     "UPDATE holds SET refunded_cents = refunded_cents + ? WHERE hold_id = ?",
                     (amount_cents, hold_id),
                 )
-                self._insert_operation(key, "refund", result)
+                self._insert_operation(key, "refund", result, amount_cents)
             return result
+
+    def transfer(
+        self, key: str, card_token: str, amount_cents: int, approve: bool
+    ) -> ProviderResult:
+        """Settle an instant transfer (a local method), once per key: debit now or refuse."""
+        with self._lock:
+            if (done := self.lookup(key)) is not None:
+                return done
+            card_number = self._card_of(card_token)
+            reference = f"trf_{uuid.uuid4().hex}"
+            if not approve or self.account(card_number).available_cents < amount_cents:
+                return self._remember(
+                    key, "transfer", ProviderResult(approved=False, reason="transfer_refused")
+                )
+            result = ProviderResult(approved=True, reference=reference)
+            with self._db:
+                self._db.execute(
+                    "UPDATE accounts SET balance_cents = balance_cents - ? WHERE card_number = ?",
+                    (amount_cents, card_number),
+                )
+                self._insert_operation(key, "transfer", result, amount_cents)
+            return result
+
+    def settlement(self) -> list[dict]:
+        """The day's settlement report: every money movement the bank applied."""
+        rows = self._db.execute(
+            "SELECT key, kind, result, amount_cents FROM operations"
+            " WHERE kind IN ('capture', 'refund', 'transfer') ORDER BY rowid"
+        ).fetchall()
+        report = []
+        for key, kind, result, amount in rows:
+            parsed = ProviderResult.model_validate_json(result)
+            if parsed.approved:
+                report.append(
+                    {
+                        "key": key,
+                        "kind": kind,
+                        "reference": parsed.reference,
+                        "amount_cents": amount,
+                    }
+                )
+        return report
 
     # Helpers -----------------------------------------------------------------
 
@@ -266,10 +309,13 @@ class Bank:
             self._insert_operation(key, kind, result)
         return result
 
-    def _insert_operation(self, key: str, kind: str, result: ProviderResult) -> None:
+    def _insert_operation(
+        self, key: str, kind: str, result: ProviderResult, amount_cents: int = 0
+    ) -> None:
         """Record what ``key`` produced, inside the caller's transaction."""
         self._db.execute(
-            "INSERT INTO operations VALUES (?, ?, ?)", (key, kind, result.model_dump_json())
+            "INSERT INTO operations VALUES (?, ?, ?, ?)",
+            (key, kind, result.model_dump_json(), amount_cents),
         )
 
     def _card_of(self, card_token: str) -> str:

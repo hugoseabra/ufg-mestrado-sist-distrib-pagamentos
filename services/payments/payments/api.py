@@ -12,6 +12,7 @@ from paycore.contracts import (
     CaptureRequest,
     PaymentView,
     PayoutRequest,
+    ProviderResult,
     RefundRequest,
 )
 from paycore.errors import (
@@ -30,6 +31,15 @@ from payments.orchestrator import PaymentOrchestrator
 from payments.resolver import PendingResolver
 
 IdempotencyKey = Annotated[str, Header(alias="Idempotency-Key")]
+
+
+class Confirmation(BaseModel):
+    """Outcome of an authorization, reported later by its provider."""
+
+    key: str
+    approved: bool
+    reference: str | None = None
+    reason: str | None = None
 
 
 class ClockSkew(BaseModel):
@@ -160,6 +170,14 @@ def create_app(
             raise HTTPException(status_code=503, detail="account busy, try again") from error
         except ProviderDeclinedError as error:
             raise HTTPException(status_code=422, detail=str(error)) from error
+
+    @app.post("/internal/confirmations")
+    async def confirmation(request: Confirmation) -> PaymentView:
+        """A provider's notice, relayed by the integration layer (D14)."""
+        result = ProviderResult(
+            approved=request.approved, reference=request.reference, reason=request.reason
+        )
+        return await orchestrator.confirm(request.key, result)
 
     @app.post("/payouts", status_code=201)
     async def payout(request: PayoutRequest, idempotency_key: IdempotencyKey) -> dict[str, str]:

@@ -5,10 +5,22 @@ from collections.abc import Callable
 from typing import Annotated
 
 from fastapi import FastAPI, Header, HTTPException, Response
-from pydantic import BaseModel, PositiveInt
+from pydantic import BaseModel
 
 from ext_sim.bank import Bank
 from ext_sim.faults import BankFaults, FaultMode, FaultRequest
+from ext_sim.providers import (
+    CARD_PROVIDERS,
+    TRANSFER_PROVIDERS,
+    HttpWebhook,
+    PlantedDivergences,
+    PlantRequest,
+    RateRequest,
+    TransferConfirmation,
+    WebhookSender,
+    _mount_card_provider,
+    _mount_transfer_provider,
+)
 from paycore.contracts import IDEMPOTENCY_HEADER, ProviderResult
 from paycore.errors import NotFoundError
 
@@ -23,13 +35,6 @@ class TokenResponse(BaseModel):
     """Token that stands for the card from now on."""
 
     card_token: str
-
-
-class BankAuthorization(BaseModel):
-    """Request to reserve an amount on a tokenized card."""
-
-    card_token: str
-    amount_cents: PositiveInt
 
 
 class OpenAccount(BaseModel):
@@ -57,40 +62,20 @@ class MailMessage(BaseModel):
     text: str
 
 
-class BankRelease(BaseModel):
-    """Request to cancel a hold."""
-
-    hold_id: str
-
-
 class ClockAdvance(BaseModel):
     """Test control: move the bank's clock forward."""
 
     seconds: float
 
 
-class HoldView(BaseModel):
-    """One hold as the bank sees it."""
-
-    hold_id: str
-    amount_cents: int
-    captured_cents: int
-    expires_at: float
-    status: str
-
-
-class BankCapture(BaseModel):
-    """Request to debit an amount from an existing hold."""
-
-    hold_id: str
-    amount_cents: PositiveInt
-
-
 IdempotencyKey = Annotated[str, Header(alias=IDEMPOTENCY_HEADER)]
 
 
 def create_app(
-    bank: Bank, faults_enabled: bool | None = None, faults: BankFaults | None = None
+    bank: Bank,
+    faults_enabled: bool | None = None,
+    faults: BankFaults | None = None,
+    webhook: "WebhookSender | None" = None,
 ) -> FastAPI:
     """Build the simulator application around one bank instance.
 
@@ -101,6 +86,14 @@ def create_app(
         faults_enabled = os.environ.get("FAULTS_ENABLED") == "1"
     app = FastAPI(title="ext_sim")
     faults = faults or BankFaults()
+    down: set[str] = set()
+    pending: dict[str, tuple[str, str, int]] = {}
+    planted = PlantedDivergences()
+    rates: dict[str, int] = {"USDBRL": 5_000_000}
+    send_webhook = webhook or HttpWebhook(
+        os.environ.get("WEBHOOK_URL", "http://integration:8000/webhooks"),
+        os.environ.get("WEBHOOK_SECRET", "sim-secret"),
+    )
 
     async def _run(
         operation: str, call: Callable[[], ProviderResult | None]
@@ -137,6 +130,36 @@ def create_app(
         async def hold_ttl() -> dict[str, float]:
             """Test control: how long a new hold is valid."""
             return {"seconds": bank.hold_ttl_s}
+
+        @app.post("/control/providers/{name}/{state}", status_code=204)
+        async def provider_state(name: str, state: str) -> Response:
+            """Test control: take a provider ``down`` or bring it back ``up``."""
+            (down.add if state == "down" else down.discard)(name)
+            return Response(status_code=204)
+
+        @app.post("/control/transfers/{key}/confirm")
+        async def confirm_transfer(key: str, request: TransferConfirmation) -> ProviderResult:
+            """Test control: the transfer provider settles ``key`` and calls the webhook.
+
+            ``times`` > 1 delivers the same notice again (a duplicate).
+            """
+            provider, token, amount = pending[key]
+            result = bank.transfer(key, token, amount, request.approve)
+            for _ in range(request.times):
+                await send_webhook(provider, key, result, amount)
+            return result
+
+        @app.post("/control/settlement", status_code=204)
+        async def plant(request: PlantRequest) -> Response:
+            """Test control: plant a divergence in the next settlement reports."""
+            planted.add(request)
+            return Response(status_code=204)
+
+        @app.post("/control/fx", status_code=204)
+        async def set_rate(request: RateRequest) -> Response:
+            """Test control: change an exchange rate."""
+            rates[request.pair] = request.rate_micros
+            return Response(status_code=204)
 
         @app.delete("/control/faults", status_code=204)
         async def clear_faults() -> Response:
@@ -185,52 +208,10 @@ def create_app(
         except NotFoundError as error:
             raise HTTPException(status_code=404, detail=str(error)) from error
 
-    @app.post("/bank/authorizations")
-    async def authorize(request: BankAuthorization, key: IdempotencyKey) -> ProviderResult:
-        """Reserve an amount once per key; the answer says whether the bank approved."""
-        try:
-            return await _run(
-                "authorize", lambda: bank.authorize(key, request.card_token, request.amount_cents)
-            )
-        except NotFoundError as error:
-            raise HTTPException(status_code=404, detail=str(error)) from error
-
-    @app.post("/bank/captures")
-    async def capture(request: BankCapture, key: IdempotencyKey) -> ProviderResult:
-        """Debit a hold once per key; the answer says whether the bank approved."""
-        try:
-            return await _run(
-                "capture", lambda: bank.capture(key, request.hold_id, request.amount_cents)
-            )
-        except NotFoundError as error:
-            raise HTTPException(status_code=404, detail=str(error)) from error
-
-    @app.post("/bank/releases")
-    async def release(request: BankRelease, key: IdempotencyKey) -> ProviderResult:
-        """Cancel a hold once per key."""
-        try:
-            return await _run("release", lambda: bank.release(key, request.hold_id))
-        except NotFoundError as error:
-            raise HTTPException(status_code=404, detail=str(error)) from error
-
-    @app.post("/bank/refunds")
-    async def refund(request: BankCapture, key: IdempotencyKey) -> ProviderResult:
-        """Give back up to the captured amount, once per key."""
-        try:
-            return await _run(
-                "refund", lambda: bank.refund(key, request.hold_id, request.amount_cents)
-            )
-        except NotFoundError as error:
-            raise HTTPException(status_code=404, detail=str(error)) from error
-
-    @app.get("/bank/holds/{hold_id}")
-    async def get_hold(hold_id: str) -> HoldView:
-        """Status of one hold, by the bank's own clock."""
-        try:
-            snapshot = bank.hold(hold_id)
-        except NotFoundError as error:
-            raise HTTPException(status_code=404, detail=str(error)) from error
-        return HoldView(**snapshot.__dict__)
+    for prefix in CARD_PROVIDERS:
+        _mount_card_provider(app, prefix, bank, _run, down)
+    for prefix in TRANSFER_PROVIDERS:
+        _mount_transfer_provider(app, prefix, bank, _run, down, pending)
 
     mailbox: list[MailMessage] = []
 
@@ -247,12 +228,14 @@ def create_app(
         """Messages delivered, optionally for one payment (the test reads what arrived)."""
         return [m for m in mailbox if payment_id is None or m.payment_id == payment_id]
 
-    @app.get("/bank/operations/{key}")
-    async def lookup(key: str) -> ProviderResult:
-        """Status query by key: what the operation sent with it produced."""
-        result = await _run("lookup", lambda: bank.lookup(key))
-        if result is None:
-            raise HTTPException(status_code=404, detail=f"no operation with key {key}")
-        return result
+    @app.get("/settlement")
+    async def settlement() -> list[dict]:
+        """The settlement report: what the bank says it moved (with any planted divergence)."""
+        return planted.apply(bank.settlement())
+
+    @app.get("/fx/rate")
+    async def fx_rate(pair: str) -> dict[str, object]:
+        """Current exchange rate of ``pair`` (for example ``USDBRL``), in millionths."""
+        return {"pair": pair, "rate_micros": rates.get(pair, 5_000_000)}
 
     return app

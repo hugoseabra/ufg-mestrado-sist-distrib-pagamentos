@@ -14,6 +14,8 @@ from typing import Self
 import asyncpg
 
 from paycore.contracts import (
+    CaptureRecord,
+    DayClose,
     Direction,
     Entry,
     NewPayment,
@@ -33,7 +35,13 @@ from paycore.errors import (
 from paycore.events import PaymentEvent
 from paycore.states import PaymentState, assert_transition
 
-_MIGRATIONS = ["001_init.sql", "002_idempotency.sql", "003_holds.sql", "004_fences.sql"]
+_MIGRATIONS = [
+    "001_init.sql",
+    "002_idempotency.sql",
+    "003_holds.sql",
+    "004_fences.sql",
+    "005_day_close.sql",
+]
 
 
 _UNAVAILABLE = (
@@ -323,6 +331,49 @@ class PostgresLedgerStore:
         """Credits minus debits of one account, read from the primary."""
         async with self._pool.acquire() as conn:
             return await _balance(conn, account_id)
+
+    @_resilient
+    async def close_day(self, day: str) -> DayClose:
+        """Cut the log at its newest entry; closing again returns the same cut.
+
+        ``SHARE`` mode waits for every transaction still inserting entries, so
+        no entry with a lower ``seq`` can commit after the cut.
+        """
+        async with self._pool.acquire() as conn, conn.transaction():
+            await conn.execute("LOCK TABLE day_closes IN EXCLUSIVE MODE")
+            row = await conn.fetchrow("SELECT * FROM day_closes WHERE day = $1", day)
+            if row is None:
+                await conn.execute("LOCK TABLE entries IN SHARE MODE")
+                start = await conn.fetchval("SELECT COALESCE(MAX(to_seq), 0) + 1 FROM day_closes")
+                cut = await conn.fetchval("SELECT COALESCE(MAX(seq), 0) FROM entries")
+                row = await conn.fetchrow(
+                    "INSERT INTO day_closes VALUES ($1, $2, $3) RETURNING *", day, start, cut
+                )
+        return DayClose(day=row["day"], from_seq=row["from_seq"], to_seq=row["to_seq"])
+
+    @_resilient
+    async def captures(self, from_seq: int, to_seq: int) -> list[CaptureRecord]:
+        """Captures whose credit entry lies in the range."""
+        rows = await self._pool.fetch(
+            "SELECT k.key, p.payment_id, p.merchant_id, e.amount_cents, e.seq,"
+            " p.provider_reference FROM entries e"
+            " JOIN payments p ON e.transaction_id = p.payment_id || ':capture'"
+            " JOIN idempotency_keys k ON k.payment_id = p.payment_id AND k.operation = 'capture'"
+            " WHERE e.direction = 'credit' AND e.seq BETWEEN $1 AND $2 ORDER BY e.seq",
+            from_seq,
+            to_seq,
+        )
+        return [
+            CaptureRecord(
+                key=r["key"],
+                payment_id=r["payment_id"],
+                merchant_id=r["merchant_id"],
+                amount_cents=r["amount_cents"],
+                seq=r["seq"],
+                reference=r["provider_reference"],
+            )
+            for r in rows
+        ]
 
     @_resilient
     async def transactions_by_key(self) -> dict[str, str]:

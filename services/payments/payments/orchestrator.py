@@ -101,7 +101,11 @@ class PaymentOrchestrator:
                     payment.payment_id, PaymentState.DECLINED, idempotency_key
                 )
         return await self._settle_authorization(
-            payment.payment_id, idempotency_key, request.card_token, request.amount_cents
+            payment.payment_id,
+            idempotency_key,
+            request.card_token,
+            request.amount_cents,
+            request.method,
         )
 
     async def settle(self, payment_id: str, key: str, card_token: str, amount: int) -> PaymentView:
@@ -116,19 +120,28 @@ class PaymentOrchestrator:
             return await self._ledger.get_payment(payment_id)
         if result is None:
             result = ProviderResult(approved=False, reason="never_received_by_bank")
+        if result.reason == "pending":
+            return await self._ledger.get_payment(payment_id)
         return await self._record_authorization(payment_id, key, result)
 
     async def _settle_authorization(
-        self, payment_id: str, key: str, card_token: str, amount: int
+        self, payment_id: str, key: str, card_token: str, amount: int, method: str = "card"
     ) -> PaymentView:
-        """Call the bank with the key and record the answer, or UNKNOWN if none came."""
+        """Call the provider with the key and record the answer, or UNKNOWN if none came."""
         try:
-            result = await self._provider.authorize(key, card_token, amount)
+            result = await self._provider.authorize(key, card_token, amount, method)
         except httpx.HTTPError:
             # No answer: the bank may or may not have reserved. Never assume either (D9).
             return await self._record(payment_id, PaymentState.UNKNOWN, key)
         self.breakpoints.hit(AFTER_BANK_AUTHORIZE)
+        if result.reason == "pending":
+            # Confirmed later by the provider's notice (D14): the outcome is open.
+            return await self._record(payment_id, PaymentState.UNKNOWN, key)
         return await self._record_authorization(payment_id, key, result)
+
+    async def confirm(self, key: str, result: ProviderResult) -> PaymentView:
+        """A provider's notice settled the authorization sent with ``key``."""
+        return await self._record_authorization(payment_id_for(key), key, result)
 
     async def _record_authorization(
         self, payment_id: str, key: str, result: ProviderResult
@@ -162,7 +175,8 @@ class PaymentOrchestrator:
             )
         except InvalidTransitionError:
             current = await self._ledger.get_payment(payment_id)
-            if current.state in (PaymentState.AUTHORIZED, PaymentState.DECLINED):
+            if current.state is not PaymentState.PENDING:
+                # Another path (a retry, the provider's notice) got there first.
                 return current
             raise
 

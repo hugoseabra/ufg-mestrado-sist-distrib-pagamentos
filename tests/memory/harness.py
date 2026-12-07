@@ -15,8 +15,12 @@ from antifraud.rules import Rules
 from ext_sim.api import create_app as create_ext_sim_app
 from ext_sim.bank import Bank
 from ext_sim.faults import BankFaults
+from ext_sim.providers import notice_body, sign
 from fraud_analytics.signals import VelocitySignals
 from gateway.api import create_app as create_gateway_app
+from integration.api import create_app as create_integration_app
+from integration.providers import ProviderClient
+from integration.router import ProviderRouter
 from ledger.api import create_app as create_ledger_app
 from ledger.store import InMemoryLedgerStore
 from notifications.notifier import HttpMailbox, Notifier
@@ -39,6 +43,16 @@ TEST_API_KEY = "test-merchant-key"
 BANK_TIMEOUT_S = 0.2
 FRAUD_VELOCITY_LIMIT = 5
 FAIL_OPEN_MAX_CENTS = 10_000
+WEBHOOK_SECRET = "test-secret"
+
+
+class _Late:
+    """A client wired after construction (payments and integration call each other)."""
+
+    client: httpx.AsyncClient | None = None
+
+    def __getattr__(self, name: str):
+        return getattr(self.client, name)
 
 
 @dataclass
@@ -60,6 +74,8 @@ class Platform:
     consumers: dict[str, IdempotentConsumer]
     projector: Projector
     antifraud: httpx.AsyncClient
+    integration: httpx.AsyncClient
+    router: ProviderRouter
     locks: InMemoryLocks
 
     async def drain(self) -> None:
@@ -85,8 +101,21 @@ def build_platform(stack: AsyncExitStack) -> Platform:
     """Start every service and connect them the way the deployment does."""
     bank = Bank()
     bank_faults = BankFaults()
+    wiring: dict[str, httpx.AsyncClient] = {}
+
+    async def webhook(provider: str, key: str, result, amount_cents: int) -> None:
+        """The provider's signed notice, delivered to the integration layer in process."""
+        body = notice_body(key, result, amount_cents)
+        await wiring["integration"].post(
+            f"/webhooks/{provider}",
+            content=body,
+            headers={"X-Signature": sign(WEBHOOK_SECRET, body)},
+        )
+
     ext_sim = _in_process(
-        create_ext_sim_app(bank, faults_enabled=True, faults=bank_faults), stack, "ext-sim"
+        create_ext_sim_app(bank, faults_enabled=True, faults=bank_faults, webhook=webhook),
+        stack,
+        "ext-sim",
     )
 
     ledger_store = InMemoryLedgerStore()
@@ -102,11 +131,14 @@ def build_platform(stack: AsyncExitStack) -> Platform:
     )
 
     locks = InMemoryLocks()
+    wiring_proxy = _Late()
     payments_breakpoints = Breakpoints(exit_process=False)
     orchestrator = PaymentOrchestrator(
         locks=locks,
         ledger=HttpLedger(ledger),
-        provider=HttpBankProvider(ext_sim, timeout_s=BANK_TIMEOUT_S),
+        provider=HttpBankProvider(
+            wiring_proxy := _Late(), timeout_s=BANK_TIMEOUT_S, prefix="/provider"
+        ),
         breakpoints=payments_breakpoints,
         fraud=HttpFraud(antifraud, timeout_s=0.1, fail_open_max_cents=FAIL_OPEN_MAX_CENTS),
     )
@@ -129,6 +161,27 @@ def build_platform(stack: AsyncExitStack) -> Platform:
         "gateway",
     )
     sdk = PaymentsClient(gateway=gateway, vault=ext_sim, api_key=TEST_API_KEY, backoff_s=0.01)
+
+    router = ProviderRouter(
+        {
+            name: ProviderClient(name, kind, ext_sim, timeout_s=BANK_TIMEOUT_S)
+            for name, kind in [
+                ("bank", "card"),
+                ("backup", "card"),
+                ("transfer", "transfer"),
+                ("transfer-backup", "transfer"),
+            ]
+        },
+        breaker_threshold=3,
+        breaker_open_s=0.3,
+    )
+    integration = _in_process(
+        create_integration_app(router, ext_sim, payments, counters, WEBHOOK_SECRET),
+        stack,
+        "integration",
+    )
+    wiring["integration"] = integration
+    wiring_proxy.client = integration
 
     bus = InMemoryBus()
     relay = Relay(ledger_store, bus, Breakpoints(exit_process=False))
@@ -163,4 +216,6 @@ def build_platform(stack: AsyncExitStack) -> Platform:
         projector=projector,
         antifraud=antifraud,
         locks=locks,
+        integration=integration,
+        router=router,
     )

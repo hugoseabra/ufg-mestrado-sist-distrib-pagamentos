@@ -20,9 +20,17 @@ _ledger = HttpLedger(
 )
 _orchestrator = PaymentOrchestrator(
     ledger=_ledger,
-    provider=HttpBankProvider(
-        make_client(os.environ["BANK_URL"]),
-        timeout_s=float(os.environ.get("BANK_TIMEOUT_S", "2.0")),
+    provider=(
+        HttpBankProvider(
+            make_client(os.environ["INTEGRATION_URL"]),
+            timeout_s=float(os.environ.get("BANK_TIMEOUT_S", "2.0")),
+            prefix="/provider",
+        )
+        if os.environ.get("INTEGRATION_URL")
+        else HttpBankProvider(
+            make_client(os.environ["BANK_URL"]),
+            timeout_s=float(os.environ.get("BANK_TIMEOUT_S", "2.0")),
+        )
     ),
     fraud=(
         HttpFraud(

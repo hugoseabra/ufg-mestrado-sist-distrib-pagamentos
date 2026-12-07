@@ -6,6 +6,8 @@ import httpx
 
 from paycore.contracts import (
     IDEMPOTENCY_HEADER,
+    CaptureRecord,
+    DayClose,
     NewPayment,
     PaymentView,
     Posting,
@@ -142,6 +144,20 @@ class HttpLedger:
         _raise_domain_error(response)
         return response.json()["balance_cents"]
 
+    async def close_day(self, day: str) -> DayClose:
+        """Cut the day at the current position of the log (D16)."""
+        response = await self._client.post(f"/days/{day}/close")
+        _raise_domain_error(response)
+        return DayClose.model_validate(response.json())
+
+    async def captures(self, from_seq: int, to_seq: int) -> list[CaptureRecord]:
+        """Captures between two positions of the log."""
+        response = await self._client.get(
+            "/captures", params={"from_seq": from_seq, "to_seq": to_seq}
+        )
+        _raise_domain_error(response)
+        return [CaptureRecord.model_validate(item) for item in response.json()]
+
     async def stuck(self, older_than_s: float) -> list[StuckPayment]:
         """Return PENDING and UNKNOWN payments untouched for more than ``older_than_s``."""
         response = await self._client.get("/payments/stuck", params={"older_than_s": older_than_s})
@@ -164,23 +180,40 @@ class HttpBankProvider:
     transport, so a bank that holds the answer always ends in a timeout.
     """
 
-    def __init__(self, client: httpx.AsyncClient, timeout_s: float = 2.0) -> None:
-        """Keep the client that reaches the bank and the deadline of each call."""
+    def __init__(
+        self, client: httpx.AsyncClient, timeout_s: float = 2.0, prefix: str = "/bank"
+    ) -> None:
+        """Keep the client, the deadline of each call and the routes' prefix.
+
+        ``/bank`` talks to the simulated bank directly; ``/provider`` talks to
+        the integration layer, which routes to the real providers.
+        """
         self._client = client
         self._timeout_s = timeout_s
+        self._prefix = prefix
 
     async def _post(self, path: str, key: str, body: dict[str, object]) -> httpx.Response:
         """POST with the key; past the deadline raise :class:`httpx.TimeoutException`."""
+        path = path.replace("/bank", self._prefix, 1)
         try:
             async with asyncio.timeout(self._timeout_s):
-                return await self._client.post(path, headers={IDEMPOTENCY_HEADER: key}, json=body)
+                response = await self._client.post(
+                    path, headers={IDEMPOTENCY_HEADER: key}, json=body
+                )
+                if response.status_code == 503:
+                    raise httpx.ConnectError(f"provider unavailable: {response.text}")
+                return response
         except TimeoutError as error:
             raise httpx.ReadTimeout(f"bank gave no answer in {self._timeout_s}s") from error
 
-    async def authorize(self, key: str, card_token: str, amount_cents: int) -> ProviderResult:
+    async def authorize(
+        self, key: str, card_token: str, amount_cents: int, method: str = "card"
+    ) -> ProviderResult:
         """Reserve an amount without debiting it; repeating ``key`` never reserves twice."""
         response = await self._post(
-            "/bank/authorizations", key, {"card_token": card_token, "amount_cents": amount_cents}
+            "/bank/authorizations",
+            key,
+            {"card_token": card_token, "amount_cents": amount_cents, "method": method},
         )
         response.raise_for_status()
         return ProviderResult.model_validate(response.json())
@@ -211,7 +244,7 @@ class HttpBankProvider:
         """The bank's status of a hold: ACTIVE, CAPTURED, RELEASED or EXPIRED."""
         try:
             async with asyncio.timeout(self._timeout_s):
-                response = await self._client.get(f"/bank/holds/{hold_reference}")
+                response = await self._client.get(f"{self._prefix}/holds/{hold_reference}")
         except TimeoutError as error:
             raise httpx.ReadTimeout(f"bank gave no answer in {self._timeout_s}s") from error
         response.raise_for_status()
@@ -221,7 +254,7 @@ class HttpBankProvider:
         """Ask the bank what ``key`` produced; ``None`` if it never received it."""
         try:
             async with asyncio.timeout(self._timeout_s):
-                response = await self._client.get(f"/bank/operations/{key}")
+                response = await self._client.get(f"{self._prefix}/operations/{key}")
         except TimeoutError as error:
             raise httpx.ReadTimeout(f"bank gave no answer in {self._timeout_s}s") from error
         if response.status_code == 404:

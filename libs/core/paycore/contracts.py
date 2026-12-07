@@ -43,6 +43,8 @@ class AuthorizeRequest(BaseModel):
     card_token: str
     amount_cents: PositiveInt
     currency: str = "BRL"
+    method: str = "card"
+    quote: str | None = None
 
 
 class CaptureRequest(BaseModel):
@@ -125,6 +127,25 @@ class ProviderResult(BaseModel):
     reference: str | None = None
     reason: str | None = None
     expires_at: float | None = None
+
+
+class DayClose(BaseModel):
+    """The cut of one day: the entries between two positions of the log (D16)."""
+
+    day: str
+    from_seq: int
+    to_seq: int
+
+
+class CaptureRecord(BaseModel):
+    """A capture as the ledger recorded it, for reconciliation (D12)."""
+
+    key: str
+    payment_id: str
+    merchant_id: str
+    amount_cents: int
+    seq: int
+    reference: str | None = None
 
 
 class StuckPayment(BaseModel):

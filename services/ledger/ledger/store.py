@@ -9,6 +9,8 @@ import time
 from dataclasses import dataclass
 
 from paycore.contracts import (
+    CaptureRecord,
+    DayClose,
     Direction,
     Entry,
     NewPayment,
@@ -50,6 +52,7 @@ class InMemoryLedgerStore:
         self._outbox: list[PaymentEvent] = []
         self._fences: dict[str, int] = {}
         self._transfers: dict[str, str] = {}
+        self._days: dict[str, DayClose] = {}
         self._published: set[int] = set()
 
     def post_transaction(
@@ -202,6 +205,38 @@ class InMemoryLedgerStore:
             for e in self._entries
             if e.account_id == account_id
         )
+
+    async def close_day(self, day: str) -> DayClose:
+        """Cut the log at its newest entry; closing again returns the same cut."""
+        if day in self._days:
+            return self._days[day]
+        start = max((d.to_seq for d in self._days.values()), default=0) + 1
+        cut = DayClose(day=day, from_seq=start, to_seq=len(self._entries))
+        self._days[day] = cut
+        return cut
+
+    async def captures(self, from_seq: int, to_seq: int) -> list[CaptureRecord]:
+        """Captures whose credit entry lies in the range."""
+        keys = {r.payment_id: key for key, r in self._keys.items() if r.operation == "capture"}
+        out = []
+        for entry in self._entries:
+            if not (from_seq <= entry.seq <= to_seq) or entry.direction is not Direction.CREDIT:
+                continue
+            payment_id, _, operation = entry.transaction_id.rpartition(":")
+            if operation != "capture" or payment_id not in keys:
+                continue
+            payment = self._payments[payment_id]
+            out.append(
+                CaptureRecord(
+                    key=keys[payment_id],
+                    payment_id=payment_id,
+                    merchant_id=payment.merchant_id,
+                    amount_cents=entry.amount_cents,
+                    seq=entry.seq,
+                    reference=payment.provider_reference,
+                )
+            )
+        return out
 
     async def transactions_by_key(self) -> dict[str, str]:
         """Return the transaction each idempotency key stands for."""

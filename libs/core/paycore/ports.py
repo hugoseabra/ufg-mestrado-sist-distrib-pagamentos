@@ -6,7 +6,15 @@ adapter behind each one (policy separated from mechanism).
 
 from typing import Protocol
 
-from paycore.contracts import NewPayment, PaymentView, Posting, ProviderResult, StuckPayment
+from paycore.contracts import (
+    CaptureRecord,
+    DayClose,
+    NewPayment,
+    PaymentView,
+    Posting,
+    ProviderResult,
+    StuckPayment,
+)
 from paycore.states import PaymentState
 
 
@@ -60,12 +68,25 @@ class LedgerPort(Protocol):
         """Credits minus debits of one account, read from the primary."""
         ...
 
+    async def close_day(self, day: str) -> DayClose:
+        """Cut the log: the day holds the entries up to the newest one now (D16)."""
+        ...
+
+    async def captures(self, from_seq: int, to_seq: int) -> list[CaptureRecord]:
+        """Captures whose entries lie between two positions of the log."""
+        ...
+
 
 class ProviderPort(Protocol):
     """What the payment service needs from an external payment provider."""
 
-    async def authorize(self, key: str, card_token: str, amount_cents: int) -> ProviderResult:
-        """Reserve an amount without debiting it; repeating ``key`` never reserves twice."""
+    async def authorize(
+        self, key: str, card_token: str, amount_cents: int, method: str = "card"
+    ) -> ProviderResult:
+        """Reserve an amount without debiting it; repeating ``key`` never reserves twice.
+
+        A provider that confirms later answers ``reason="pending"``.
+        """
         ...
 
     async def capture(self, key: str, hold_reference: str, amount_cents: int) -> ProviderResult:

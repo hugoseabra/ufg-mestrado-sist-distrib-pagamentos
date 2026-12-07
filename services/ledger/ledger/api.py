@@ -6,6 +6,8 @@ from pydantic import BaseModel
 
 from ledger.ports import LedgerStore
 from paycore.contracts import (
+    CaptureRecord,
+    DayClose,
     NewPayment,
     PaymentView,
     StuckPayment,
@@ -142,6 +144,16 @@ def create_app(store: LedgerStore) -> FastAPI:
         ) as error:
             raise _conflict(error) from error
         return {"transaction_id": transaction_id}
+
+    @app.post("/days/{day}/close")
+    async def close_day(day: str) -> DayClose:
+        """Cut the day at the current position of the log (D16)."""
+        return await store.close_day(day)
+
+    @app.get("/captures")
+    async def captures(from_seq: int, to_seq: int) -> list[CaptureRecord]:
+        """Captures between two positions of the log, for reconciliation."""
+        return await store.captures(from_seq, to_seq)
 
     @app.get("/accounts/{account_id}/balance")
     async def balance(account_id: str) -> dict[str, int]:

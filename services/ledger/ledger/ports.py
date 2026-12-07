@@ -6,7 +6,15 @@ PostgreSQL behind it.
 
 from typing import Protocol
 
-from paycore.contracts import Entry, NewPayment, PaymentView, Posting, StuckPayment
+from paycore.contracts import (
+    CaptureRecord,
+    DayClose,
+    Entry,
+    NewPayment,
+    PaymentView,
+    Posting,
+    StuckPayment,
+)
 from paycore.events import PaymentEvent
 from paycore.states import PaymentState
 
@@ -83,4 +91,12 @@ class LedgerStore(Protocol):
 
     async def balance(self, account_id: str) -> int:
         """Credits minus debits of one account, read from the primary."""
+        ...
+
+    async def close_day(self, day: str) -> DayClose:
+        """Cut the log: the day holds the entries up to the newest one now (D16)."""
+        ...
+
+    async def captures(self, from_seq: int, to_seq: int) -> list[CaptureRecord]:
+        """Captures whose entries lie between two positions of the log."""
         ...
