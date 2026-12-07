@@ -36,11 +36,17 @@ COMPOSE  := docker compose -f infra/compose/docker-compose.yml
 REHEARSE := docker compose -f infra/rehearsal/docker-compose.patroni.yml
 
 pg-up: ## Start a single PostgreSQL for the ledger adapter tests (port 55432)
+	@docker info >/dev/null 2>&1 || { echo "Docker is not running: start Docker Desktop first"; exit 1; }
+	@docker rm -f ledger-pg-test >/dev/null 2>&1 || true
 	docker run -d --rm --name ledger-pg-test -e POSTGRES_PASSWORD=postgres -e POSTGRES_DB=ledger -p 55432:5432 postgres:17
-	@until docker exec ledger-pg-test pg_isready -U postgres >/dev/null 2>&1; do sleep 1; done
+	@echo "waiting for PostgreSQL on port 55432..."
+	@for i in $$(seq 1 60); do \
+		docker exec ledger-pg-test pg_isready -h 127.0.0.1 -U postgres >/dev/null 2>&1 && { echo "ready"; exit 0; }; \
+		sleep 1; \
+	done; echo "PostgreSQL did not start; logs:"; docker logs --tail 30 ledger-pg-test; exit 1
 
 pg-down: ## Stop the PostgreSQL used by the adapter tests
-	docker stop ledger-pg-test
+	-docker stop ledger-pg-test
 
 test-postgres: ## Run the ledger store tests against PostgreSQL (needs make pg-up)
 	LEDGER_DSN=$(PG_DSN) $(BIN)/pytest -v tests/integration
