@@ -29,6 +29,8 @@ class LedgerStore(Protocol):
         provider_reference: str | None,
         postings: list[Posting],
         request_hash: str | None = None,
+        amount_cents: int | None = None,
+        hold_expires_at: float | None = None,
     ) -> PaymentView:
         """Move a payment to ``target`` and append its entries as one unit."""
         ...
@@ -47,4 +49,8 @@ class LedgerStore(Protocol):
 
     async def stuck(self, older_than_s: float) -> list[StuckPayment]:
         """Return PENDING and UNKNOWN payments untouched for more than ``older_than_s``."""
+        ...
+
+    async def authorized(self, older_than_s: float) -> list[PaymentView]:
+        """Return AUTHORIZED payments untouched for more than ``older_than_s``."""
         ...

@@ -50,6 +50,12 @@ class CaptureRequest(BaseModel):
     amount_cents: PositiveInt
 
 
+class RefundRequest(BaseModel):
+    """Client request to give back part or all of a captured amount."""
+
+    amount_cents: PositiveInt
+
+
 class NewPayment(AuthorizeRequest):
     """Payment record the ledger writes as PENDING before the bank is called."""
 
@@ -66,6 +72,8 @@ class TransitionRequest(BaseModel):
     provider_reference: str | None = None
     postings: list[Posting] = []
     request_hash: str | None = None
+    amount_cents: int | None = None
+    hold_expires_at: float | None = None
 
 
 class PaymentView(BaseModel):
@@ -78,14 +86,22 @@ class PaymentView(BaseModel):
     amount_cents: int
     currency: str
     provider_reference: str | None = None
+    captured_cents: int = 0
+    refunded_cents: int = 0
+    hold_expires_at: float | None = None
 
 
 class ProviderResult(BaseModel):
-    """Normalized answer of an external provider."""
+    """Normalized answer of an external provider.
+
+    ``expires_at`` is the provider's own deadline for a hold, in its clock
+    (seconds since the epoch); it is information, never used to order events.
+    """
 
     approved: bool
     reference: str | None = None
     reason: str | None = None
+    expires_at: float | None = None
 
 
 class StuckPayment(BaseModel):

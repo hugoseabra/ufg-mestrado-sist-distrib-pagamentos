@@ -5,7 +5,7 @@ from typing import Annotated
 
 from fastapi import FastAPI, Header, HTTPException, Response
 
-from paycore.contracts import AuthorizeRequest, CaptureRequest, PaymentView
+from paycore.contracts import AuthorizeRequest, CaptureRequest, PaymentView, RefundRequest
 from paycore.errors import (
     IdempotencyConflictError,
     InvalidTransitionError,
@@ -81,6 +81,32 @@ def create_app(
         """Debit an amount previously reserved."""
         try:
             return await orchestrator.capture(payment_id, request.amount_cents, idempotency_key)
+        except NotFoundError as error:
+            raise HTTPException(status_code=404, detail=str(error)) from error
+        except (InvalidTransitionError, IdempotencyConflictError) as error:
+            raise HTTPException(status_code=409, detail=str(error)) from error
+        except ProviderDeclinedError as error:
+            raise HTTPException(status_code=422, detail=str(error)) from error
+
+    @app.post("/payments/{payment_id}/release")
+    async def release(payment_id: str, idempotency_key: IdempotencyKey) -> PaymentView:
+        """Cancel the reservation of an AUTHORIZED payment."""
+        try:
+            return await orchestrator.release(payment_id, idempotency_key)
+        except NotFoundError as error:
+            raise HTTPException(status_code=404, detail=str(error)) from error
+        except (InvalidTransitionError, IdempotencyConflictError) as error:
+            raise HTTPException(status_code=409, detail=str(error)) from error
+        except ProviderDeclinedError as error:
+            raise HTTPException(status_code=422, detail=str(error)) from error
+
+    @app.post("/payments/{payment_id}/refund")
+    async def refund(
+        payment_id: str, request: RefundRequest, idempotency_key: IdempotencyKey
+    ) -> PaymentView:
+        """Give back up to the captured amount."""
+        try:
+            return await orchestrator.refund(payment_id, request.amount_cents, idempotency_key)
         except NotFoundError as error:
             raise HTTPException(status_code=404, detail=str(error)) from error
         except (InvalidTransitionError, IdempotencyConflictError) as error:

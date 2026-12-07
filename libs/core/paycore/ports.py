@@ -29,12 +29,18 @@ class LedgerPort(Protocol):
         provider_reference: str | None = None,
         postings: list[Posting] | None = None,
         request_hash: str | None = None,
+        amount_cents: int | None = None,
+        hold_expires_at: float | None = None,
     ) -> PaymentView:
         """Move a payment to ``target`` and append its entries as one unit."""
         ...
 
     async def stuck(self, older_than_s: float) -> list[StuckPayment]:
         """Return PENDING and UNKNOWN payments untouched for more than ``older_than_s``."""
+        ...
+
+    async def authorized(self, older_than_s: float) -> list[PaymentView]:
+        """Return AUTHORIZED payments untouched for more than ``older_than_s``."""
         ...
 
 
@@ -47,6 +53,18 @@ class ProviderPort(Protocol):
 
     async def capture(self, key: str, hold_reference: str, amount_cents: int) -> ProviderResult:
         """Debit an amount from an existing hold; repeating ``key`` never debits twice."""
+        ...
+
+    async def release(self, key: str, hold_reference: str) -> ProviderResult:
+        """Cancel a hold; repeating ``key`` never releases twice."""
+        ...
+
+    async def refund(self, key: str, hold_reference: str, amount_cents: int) -> ProviderResult:
+        """Give back up to the captured amount; repeating ``key`` never refunds twice."""
+        ...
+
+    async def hold_status(self, hold_reference: str) -> str:
+        """The provider's status of a hold: ACTIVE, CAPTURED, RELEASED or EXPIRED."""
         ...
 
     async def lookup(self, key: str) -> ProviderResult | None:

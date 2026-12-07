@@ -315,3 +315,26 @@ async def test_stuck_lists_old_pending_and_unknown(store):
     assert stuck[unknown.payment_id] == unknown.idempotency_key
     assert done.payment_id not in stuck
     assert pending.payment_id not in {s.payment_id for s in await store.stuck(older_than_s=3600)}
+
+
+async def test_amounts_follow_the_transitions(store):
+    """Hold validity on AUTHORIZED, captured amount on CAPTURED, refunded on REFUNDED."""
+    payment = _payment()
+    await store.create_pending(payment)
+    pid = payment.payment_id
+    await store.transition(
+        pid, PaymentState.AUTHORIZED, payment.idempotency_key, "h", [], hold_expires_at=1e9
+    )
+    await store.transition(
+        pid, PaymentState.CAPTURED, f"K2_{pid}", None, _postings(3_200, 3_200), amount_cents=3_200
+    )
+    refund = [
+        Posting(account_id="merchant:rides", direction=Direction.DEBIT, amount_cents=3_200),
+        Posting(account_id="clearing:bank", direction=Direction.CREDIT, amount_cents=3_200),
+    ]
+    view = await store.transition(
+        pid, PaymentState.REFUNDED, f"K3_{pid}", None, refund, amount_cents=3_200
+    )
+
+    assert (view.hold_expires_at, view.captured_cents, view.refunded_cents) == (1e9, 3_200, 3_200)
+    assert [p.payment_id for p in await store.authorized(older_than_s=0)].count(pid) == 0

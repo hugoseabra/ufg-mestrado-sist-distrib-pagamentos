@@ -98,6 +98,8 @@ class InMemoryLedgerStore:
         provider_reference: str | None,
         postings: list[Posting],
         request_hash: str | None = None,
+        amount_cents: int | None = None,
+        hold_expires_at: float | None = None,
     ) -> PaymentView:
         """Move a payment to ``target`` and append its entries as one unit.
 
@@ -127,6 +129,7 @@ class InMemoryLedgerStore:
             update={
                 "state": target,
                 "provider_reference": provider_reference or current.provider_reference,
+                **_amounts(target, amount_cents, hold_expires_at, current),
             }
         )
         self._payments[payment_id] = updated
@@ -140,6 +143,16 @@ class InMemoryLedgerStore:
     async def payments(self) -> list[PaymentView]:
         """Return every payment."""
         return list(self._payments.values())
+
+    async def authorized(self, older_than_s: float) -> list[PaymentView]:
+        """Return AUTHORIZED payments untouched for more than ``older_than_s``."""
+        now = time.monotonic()
+        return [
+            view
+            for view in self._payments.values()
+            if view.state is PaymentState.AUTHORIZED
+            and now - self._updated_at[view.payment_id] >= older_than_s
+        ]
 
     async def stuck(self, older_than_s: float) -> list[StuckPayment]:
         """Return PENDING and UNKNOWN payments untouched for more than ``older_than_s``."""
@@ -156,6 +169,22 @@ class InMemoryLedgerStore:
             if view.state in (PaymentState.PENDING, PaymentState.UNKNOWN)
             and now - self._updated_at[view.payment_id] >= older_than_s
         ]
+
+
+def _amounts(
+    target: PaymentState,
+    amount_cents: int | None,
+    hold_expires_at: float | None,
+    current: PaymentView,
+) -> dict[str, object]:
+    """The amount fields a transition updates: hold validity, captured or refunded."""
+    if target is PaymentState.AUTHORIZED and hold_expires_at is not None:
+        return {"hold_expires_at": hold_expires_at}
+    if target is PaymentState.CAPTURED and amount_cents is not None:
+        return {"captured_cents": amount_cents}
+    if target is PaymentState.REFUNDED and amount_cents is not None:
+        return {"refunded_cents": current.refunded_cents + amount_cents}
+    return {}
 
 
 def _check_balanced(postings: list[Posting]) -> None:

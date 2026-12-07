@@ -66,6 +66,8 @@ class HttpLedger:
         provider_reference: str | None = None,
         postings: list[Posting] | None = None,
         request_hash: str | None = None,
+        amount_cents: int | None = None,
+        hold_expires_at: float | None = None,
     ) -> PaymentView:
         """Move a payment to ``target`` and append its entries as one unit."""
         request = TransitionRequest(
@@ -74,6 +76,8 @@ class HttpLedger:
             provider_reference=provider_reference,
             postings=postings or [],
             request_hash=request_hash,
+            amount_cents=amount_cents,
+            hold_expires_at=hold_expires_at,
         )
         response = await self._client.post(
             f"/payments/{payment_id}/transitions", json=request.model_dump()
@@ -86,6 +90,14 @@ class HttpLedger:
         response = await self._client.get("/payments/stuck", params={"older_than_s": older_than_s})
         _raise_domain_error(response)
         return [StuckPayment.model_validate(item) for item in response.json()]
+
+    async def authorized(self, older_than_s: float) -> list[PaymentView]:
+        """Return AUTHORIZED payments untouched for more than ``older_than_s``."""
+        response = await self._client.get(
+            "/payments/authorized", params={"older_than_s": older_than_s}
+        )
+        _raise_domain_error(response)
+        return [PaymentView.model_validate(item) for item in response.json()]
 
 
 class HttpBankProvider:
@@ -123,6 +135,30 @@ class HttpBankProvider:
         )
         response.raise_for_status()
         return ProviderResult.model_validate(response.json())
+
+    async def release(self, key: str, hold_reference: str) -> ProviderResult:
+        """Cancel a hold; repeating ``key`` never releases twice."""
+        response = await self._post("/bank/releases", key, {"hold_id": hold_reference})
+        response.raise_for_status()
+        return ProviderResult.model_validate(response.json())
+
+    async def refund(self, key: str, hold_reference: str, amount_cents: int) -> ProviderResult:
+        """Give back up to the captured amount; repeating ``key`` never refunds twice."""
+        response = await self._post(
+            "/bank/refunds", key, {"hold_id": hold_reference, "amount_cents": amount_cents}
+        )
+        response.raise_for_status()
+        return ProviderResult.model_validate(response.json())
+
+    async def hold_status(self, hold_reference: str) -> str:
+        """The bank's status of a hold: ACTIVE, CAPTURED, RELEASED or EXPIRED."""
+        try:
+            async with asyncio.timeout(self._timeout_s):
+                response = await self._client.get(f"/bank/holds/{hold_reference}")
+        except TimeoutError as error:
+            raise httpx.ReadTimeout(f"bank gave no answer in {self._timeout_s}s") from error
+        response.raise_for_status()
+        return response.json()["status"]
 
     async def lookup(self, key: str) -> ProviderResult | None:
         """Ask the bank what ``key`` produced; ``None`` if it never received it."""

@@ -110,7 +110,13 @@ class PaymentOrchestrator:
     ) -> PaymentView:
         """Write the bank's answer to an authorization."""
         target = PaymentState.AUTHORIZED if result.approved else PaymentState.DECLINED
-        return await self._record(payment_id, target, key, provider_reference=result.reference)
+        return await self._record(
+            payment_id,
+            target,
+            key,
+            provider_reference=result.reference,
+            hold_expires_at=result.expires_at,
+        )
 
     async def _record(
         self,
@@ -118,11 +124,16 @@ class PaymentOrchestrator:
         target: PaymentState,
         key: str,
         provider_reference: str | None = None,
+        hold_expires_at: float | None = None,
     ) -> PaymentView:
         """Write a transition; if another request already settled it, return that."""
         try:
             return await self._ledger.transition(
-                payment_id, target, key, provider_reference=provider_reference
+                payment_id,
+                target,
+                key,
+                provider_reference=provider_reference,
+                hold_expires_at=hold_expires_at,
             )
         except InvalidTransitionError:
             current = await self._ledger.get_payment(payment_id)
@@ -156,6 +167,9 @@ class PaymentOrchestrator:
             idempotency_key, payment.provider_reference or "", amount_cents
         )
         if not result.approved:
+            if result.reason == "hold_expired":
+                # Failure 9: too late. The hold is gone; a new charge is needed (D18).
+                await self.mark_expired(payment_id)
             raise ProviderDeclinedError(result.reason or "capture_declined")
         postings = [
             Posting(
@@ -173,7 +187,82 @@ class PaymentOrchestrator:
             idempotency_key,
             postings=postings,
             request_hash=digest,
+            amount_cents=amount_cents,
         )
+
+    async def release(self, payment_id: str, idempotency_key: str) -> PaymentView:
+        """Cancel the reservation: the bank frees the hold, the payment ends RELEASED.
+
+        Raises:
+            InvalidTransitionError: the payment is not AUTHORIZED.
+            ProviderDeclinedError: the bank refused (the hold is no longer active).
+        """
+        payment = await self._ledger.get_payment(payment_id)
+        if payment.state is PaymentState.RELEASED:
+            return await self._ledger.transition(payment_id, PaymentState.RELEASED, idempotency_key)
+        assert_transition(payment.state, PaymentState.RELEASED)
+        result = await self._provider.release(idempotency_key, payment.provider_reference or "")
+        if not result.approved:
+            raise ProviderDeclinedError(result.reason or "release_declined")
+        return await self._ledger.transition(payment_id, PaymentState.RELEASED, idempotency_key)
+
+    async def refund(self, payment_id: str, amount_cents: int, idempotency_key: str) -> PaymentView:
+        """Give back up to the captured amount and post the reverse transaction (D9).
+
+        Raises:
+            InvalidTransitionError: not CAPTURED, or the amount is above what was captured.
+            ProviderDeclinedError: the bank refused the refund.
+        """
+        payment = await self._ledger.get_payment(payment_id)
+        digest = request_hash(amount_cents)
+        if payment.state is PaymentState.REFUNDED:
+            return await self._ledger.transition(
+                payment_id, PaymentState.REFUNDED, idempotency_key, request_hash=digest
+            )
+        assert_transition(payment.state, PaymentState.REFUNDED)
+        if amount_cents > payment.captured_cents:
+            raise InvalidTransitionError(
+                f"refund {amount_cents} is above the captured {payment.captured_cents}"
+            )
+        result = await self._provider.refund(
+            idempotency_key, payment.provider_reference or "", amount_cents
+        )
+        if not result.approved:
+            raise ProviderDeclinedError(result.reason or "refund_declined")
+        postings = [
+            Posting(
+                account_id=f"merchant:{payment.merchant_id}",
+                direction=Direction.DEBIT,
+                amount_cents=amount_cents,
+            ),
+            Posting(
+                account_id=CLEARING_ACCOUNT, direction=Direction.CREDIT, amount_cents=amount_cents
+            ),
+        ]
+        return await self._ledger.transition(
+            payment_id,
+            PaymentState.REFUNDED,
+            idempotency_key,
+            postings=postings,
+            request_hash=digest,
+            amount_cents=amount_cents,
+        )
+
+    async def mark_expired(self, payment_id: str) -> PaymentView:
+        """Record that the bank let the hold expire; the payment ends EXPIRED."""
+        return await self._ledger.transition(
+            payment_id, PaymentState.EXPIRED, f"{payment_id}:expire"
+        )
+
+    async def check_hold(self, payment: PaymentView) -> PaymentView:
+        """Ask the bank about an AUTHORIZED payment's hold; expire it if the bank did."""
+        try:
+            status = await self._provider.hold_status(payment.provider_reference or "")
+        except httpx.HTTPError:
+            return payment
+        if status == "EXPIRED":
+            return await self.mark_expired(payment.payment_id)
+        return payment
 
     async def get(self, payment_id: str) -> PaymentView:
         """Return the current state of a payment."""

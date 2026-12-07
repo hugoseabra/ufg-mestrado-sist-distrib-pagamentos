@@ -86,6 +86,22 @@ class PaymentsClient:
         response.raise_for_status()
         return PaymentView.model_validate(response.json())
 
+    async def release(self, payment_id: str, key: str | None = None) -> PaymentView:
+        """Ask the platform to cancel a reservation."""
+        response = await self._send(f"/payments/{payment_id}/release", key or self.new_key(), {})
+        response.raise_for_status()
+        return PaymentView.model_validate(response.json())
+
+    async def refund(
+        self, payment_id: str, amount_cents: int, key: str | None = None
+    ) -> PaymentView:
+        """Ask the platform to give back part or all of a captured amount."""
+        response = await self._send(
+            f"/payments/{payment_id}/refund", key or self.new_key(), {"amount_cents": amount_cents}
+        )
+        response.raise_for_status()
+        return PaymentView.model_validate(response.json())
+
     def _headers(self, key: str | None) -> dict[str, str]:
         """Build the headers of a request that moves money."""
         return {API_KEY_HEADER: self._api_key, IDEMPOTENCY_HEADER: key or self.new_key()}

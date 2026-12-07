@@ -44,6 +44,11 @@ def create_app(store: LedgerStore) -> FastAPI:
         """PENDING and UNKNOWN payments the resolver should settle."""
         return await store.stuck(older_than_s)
 
+    @app.get("/payments/authorized")
+    async def authorized(older_than_s: float = 30.0) -> list[PaymentView]:
+        """AUTHORIZED payments whose hold the resolver should check."""
+        return await store.authorized(older_than_s)
+
     @app.get("/payments/{payment_id}")
     async def get_payment(payment_id: str) -> PaymentView:
         """Return the current state of a payment."""
@@ -63,6 +68,8 @@ def create_app(store: LedgerStore) -> FastAPI:
                 request.provider_reference,
                 request.postings,
                 request.request_hash,
+                request.amount_cents,
+                request.hold_expires_at,
             )
         except NotFoundError as error:
             raise HTTPException(status_code=404, detail=str(error)) from error

@@ -2,7 +2,9 @@
 
 A separate process that sweeps payments left PENDING (the service died
 between the bank and the ledger) or UNKNOWN (the bank did not answer in
-time) and asks the bank, by key, what really happened (D12).
+time) and asks the bank, by key, what really happened (D12). It also asks the
+bank about the holds of AUTHORIZED payments: a hold the bank let expire,
+because the app never captured, ends the payment EXPIRED (D18).
 """
 
 from paycore.contracts import PaymentView
@@ -25,6 +27,10 @@ class PendingResolver:
         the next sweep, or the reconciliation, will try again.
         """
         settled = []
+        for payment in await self._ledger.authorized(older_than_s):
+            checked = await self._orchestrator.check_hold(payment)
+            if checked.state is not payment.state:
+                settled.append(checked)
         for stuck in await self._ledger.stuck(older_than_s):
             settled.append(
                 await self._orchestrator.settle(

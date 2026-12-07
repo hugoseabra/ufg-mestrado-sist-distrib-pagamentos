@@ -48,6 +48,28 @@ class AccountView(BaseModel):
     available_cents: int
 
 
+class BankRelease(BaseModel):
+    """Request to cancel a hold."""
+
+    hold_id: str
+
+
+class ClockAdvance(BaseModel):
+    """Test control: move the bank's clock forward."""
+
+    seconds: float
+
+
+class HoldView(BaseModel):
+    """One hold as the bank sees it."""
+
+    hold_id: str
+    amount_cents: int
+    captured_cents: int
+    expires_at: float
+    status: str
+
+
 class BankCapture(BaseModel):
     """Request to debit an amount from an existing hold."""
 
@@ -95,6 +117,17 @@ def create_app(
             """Test control: program a failure for the next calls of one operation."""
             faults.arm(request)
             return Response(status_code=204)
+
+        @app.post("/control/clock", status_code=204)
+        async def advance_clock(request: ClockAdvance) -> Response:
+            """Test control: move the bank's clock, so holds expire without waiting."""
+            bank.advance_clock(request.seconds)
+            return Response(status_code=204)
+
+        @app.get("/control/hold-ttl")
+        async def hold_ttl() -> dict[str, float]:
+            """Test control: how long a new hold is valid."""
+            return {"seconds": bank.hold_ttl_s}
 
         @app.delete("/control/faults", status_code=204)
         async def clear_faults() -> Response:
@@ -162,6 +195,33 @@ def create_app(
             )
         except NotFoundError as error:
             raise HTTPException(status_code=404, detail=str(error)) from error
+
+    @app.post("/bank/releases")
+    async def release(request: BankRelease, key: IdempotencyKey) -> ProviderResult:
+        """Cancel a hold once per key."""
+        try:
+            return await _run("release", lambda: bank.release(key, request.hold_id))
+        except NotFoundError as error:
+            raise HTTPException(status_code=404, detail=str(error)) from error
+
+    @app.post("/bank/refunds")
+    async def refund(request: BankCapture, key: IdempotencyKey) -> ProviderResult:
+        """Give back up to the captured amount, once per key."""
+        try:
+            return await _run(
+                "refund", lambda: bank.refund(key, request.hold_id, request.amount_cents)
+            )
+        except NotFoundError as error:
+            raise HTTPException(status_code=404, detail=str(error)) from error
+
+    @app.get("/bank/holds/{hold_id}")
+    async def get_hold(hold_id: str) -> HoldView:
+        """Status of one hold, by the bank's own clock."""
+        try:
+            snapshot = bank.hold(hold_id)
+        except NotFoundError as error:
+            raise HTTPException(status_code=404, detail=str(error)) from error
+        return HoldView(**snapshot.__dict__)
 
     @app.get("/bank/operations/{key}")
     async def lookup(key: str) -> ProviderResult:

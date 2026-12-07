@@ -22,7 +22,7 @@ from paycore.contracts import (
 from paycore.errors import IdempotencyConflictError, NotFoundError, UnbalancedTransactionError
 from paycore.states import PaymentState, assert_transition
 
-_MIGRATIONS = ["001_init.sql", "002_idempotency.sql"]
+_MIGRATIONS = ["001_init.sql", "002_idempotency.sql", "003_holds.sql"]
 
 
 def _view(row: asyncpg.Record) -> PaymentView:
@@ -35,6 +35,9 @@ def _view(row: asyncpg.Record) -> PaymentView:
         amount_cents=row["amount_cents"],
         currency=row["currency"],
         provider_reference=row["provider_reference"],
+        captured_cents=row["captured_cents"],
+        refunded_cents=row["refunded_cents"],
+        hold_expires_at=row["hold_expires_at"],
     )
 
 
@@ -137,6 +140,8 @@ class PostgresLedgerStore:
         provider_reference: str | None,
         postings: list[Posting],
         request_hash: str | None = None,
+        amount_cents: int | None = None,
+        hold_expires_at: float | None = None,
     ) -> PaymentView:
         """Move a payment to ``target`` and append its entries as one unit.
 
@@ -194,11 +199,19 @@ class PostgresLedgerStore:
                 )
             updated = await conn.fetchrow(
                 "UPDATE payments SET state = $2,"
-                " provider_reference = COALESCE($3, provider_reference), updated_at = now()"
+                " provider_reference = COALESCE($3, provider_reference), updated_at = now(),"
+                " hold_expires_at = CASE WHEN $2 = 'AUTHORIZED'"
+                "   THEN COALESCE($4, hold_expires_at) ELSE hold_expires_at END,"
+                " captured_cents = CASE WHEN $2 = 'CAPTURED'"
+                "   THEN COALESCE($5, captured_cents) ELSE captured_cents END,"
+                " refunded_cents = CASE WHEN $2 = 'REFUNDED'"
+                "   THEN refunded_cents + COALESCE($5, 0) ELSE refunded_cents END"
                 " WHERE payment_id = $1 RETURNING *",
                 payment_id,
                 target.value,
                 provider_reference,
+                hold_expires_at,
+                amount_cents,
             )
         return _view(updated)
 
@@ -224,6 +237,15 @@ class PostgresLedgerStore:
     async def payments(self) -> list[PaymentView]:
         """Return every payment."""
         return [_view(r) for r in await self._pool.fetch("SELECT * FROM payments")]
+
+    async def authorized(self, older_than_s: float) -> list[PaymentView]:
+        """Return AUTHORIZED payments untouched for more than ``older_than_s``."""
+        rows = await self._pool.fetch(
+            "SELECT * FROM payments WHERE state = 'AUTHORIZED'"
+            " AND updated_at <= now() - make_interval(secs => $1)",
+            float(older_than_s),
+        )
+        return [_view(r) for r in rows]
 
     async def stuck(self, older_than_s: float) -> list[StuckPayment]:
         """Return PENDING and UNKNOWN payments untouched for more than ``older_than_s``."""
