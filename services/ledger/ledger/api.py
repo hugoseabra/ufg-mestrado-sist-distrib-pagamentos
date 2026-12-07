@@ -1,0 +1,43 @@
+"""HTTP interface of the ledger service."""
+
+from fastapi import FastAPI, HTTPException
+
+from ledger.store import InMemoryLedgerStore
+from paycore.contracts import NewPayment, PaymentView, TransitionRequest
+from paycore.errors import InvalidTransitionError, NotFoundError, UnbalancedTransactionError
+
+
+def create_app(store: InMemoryLedgerStore) -> FastAPI:
+    """Build the ledger application around one store."""
+    app = FastAPI(title="ledger")
+
+    @app.post("/payments", status_code=201)
+    async def create_pending(payment: NewPayment) -> PaymentView:
+        """Record a payment as PENDING before any external call is made."""
+        return store.create_pending(payment)
+
+    @app.get("/payments/{payment_id}")
+    async def get_payment(payment_id: str) -> PaymentView:
+        """Return the current state of a payment."""
+        try:
+            return store.get_payment(payment_id)
+        except NotFoundError as error:
+            raise HTTPException(status_code=404, detail=str(error)) from error
+
+    @app.post("/payments/{payment_id}/transitions")
+    async def transition(payment_id: str, request: TransitionRequest) -> PaymentView:
+        """Move a payment to a new state and append its entries as one unit."""
+        try:
+            return store.transition(
+                payment_id,
+                request.target,
+                request.idempotency_key,
+                request.provider_reference,
+                request.postings,
+            )
+        except NotFoundError as error:
+            raise HTTPException(status_code=404, detail=str(error)) from error
+        except (InvalidTransitionError, UnbalancedTransactionError) as error:
+            raise HTTPException(status_code=409, detail=str(error)) from error
+
+    return app
