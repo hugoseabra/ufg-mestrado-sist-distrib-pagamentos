@@ -1,12 +1,13 @@
 """Slide 6: a ride paid end to end, with every service in its own container.
 
-Still to come in this scenario: the entry confirmed on 3 replicas (phase 5)
-and the notification delivered (phase 4).
+The notification is checked in ``test_async_containers``; here, the entry is
+confirmed on at least 3 of the 5 ledger nodes.
 """
 
 import uuid
 
 import asyncpg
+import ledger_nodes
 import pytest
 from scenario_invariants import assert_reached_final_state, assert_safety
 from stack import Stack
@@ -52,5 +53,6 @@ async def test_ride_authorize_and_capture(stack: Stack):
         ("clearing:bank", "debit", 4_000),
         (f"merchant:rides-{run}", "credit", 4_000),
     ]
+    assert await ledger_nodes.nodes_with(authorized.payment_id) >= 3
     await assert_safety(stack)
     await assert_reached_final_state(stack, authorized.payment_id)

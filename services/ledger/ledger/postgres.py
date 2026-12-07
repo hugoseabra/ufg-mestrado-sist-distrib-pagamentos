@@ -5,6 +5,8 @@ idempotency key together; the database itself refuses edits to ``entries``
 and unbalanced transactions.
 """
 
+import asyncio
+import functools
 import json
 from importlib.resources import files
 from typing import Self
@@ -23,6 +25,7 @@ from paycore.contracts import (
 from paycore.errors import (
     IdempotencyConflictError,
     InsufficientFundsError,
+    LedgerUnavailableError,
     NotFoundError,
     StaleLockError,
     UnbalancedTransactionError,
@@ -31,6 +34,35 @@ from paycore.events import PaymentEvent
 from paycore.states import PaymentState, assert_transition
 
 _MIGRATIONS = ["001_init.sql", "002_idempotency.sql", "003_holds.sql", "004_fences.sql"]
+
+
+_UNAVAILABLE = (
+    OSError,
+    asyncio.TimeoutError,
+    asyncpg.PostgresConnectionError,
+    asyncpg.InterfaceError,
+    asyncpg.ReadOnlySQLTransactionError,
+    asyncpg.CannotConnectNowError,
+    asyncpg.AdminShutdownError,
+)
+
+
+def _resilient(method):
+    """Turn "no primary / no confirmation" into :class:`LedgerUnavailableError`.
+
+    The pool's connections are dropped, so the next call looks for the
+    primary again through the multi-host DSN (``target_session_attrs``).
+    """
+
+    @functools.wraps(method)
+    async def wrapper(self, *args, **kwargs):
+        try:
+            return await method(self, *args, **kwargs)
+        except _UNAVAILABLE as error:
+            await self._pool.expire_connections()
+            raise LedgerUnavailableError(f"{type(error).__name__}: {error}") from error
+
+    return wrapper
 
 
 def _view(row: asyncpg.Record) -> PaymentView:
@@ -57,9 +89,16 @@ class PostgresLedgerStore:
         self._pool = pool
 
     @classmethod
-    async def connect(cls, dsn: str) -> Self:
-        """Open a pool on ``dsn`` and apply the pending migrations."""
-        pool = await asyncpg.create_pool(dsn, min_size=1, max_size=10)
+    async def connect(cls, dsn: str, command_timeout_s: float = 5.0) -> Self:
+        """Open a pool on ``dsn`` and apply the pending migrations.
+
+        ``dsn`` may list every node (``host1:port,host2:port,...``) with
+        ``target_session_attrs=read-write``: the driver finds the primary.
+        A statement not confirmed in ``command_timeout_s`` (no quorum) fails.
+        """
+        pool = await asyncpg.create_pool(
+            dsn, min_size=0, max_size=10, command_timeout=command_timeout_s
+        )
         store = cls(pool)
         await store._migrate()
         return store
@@ -82,6 +121,7 @@ class PostgresLedgerStore:
                 await conn.execute(files("ledger.migrations").joinpath(name).read_text())
                 await conn.execute("INSERT INTO schema_migrations VALUES ($1)", name)
 
+    @_resilient
     async def create_pending(self, payment: NewPayment) -> PaymentView:
         """Record a payment as PENDING with its key; a repeated key returns what exists.
 
@@ -133,6 +173,7 @@ class PostgresLedgerStore:
             )
         return _view(row)
 
+    @_resilient
     async def get_payment(self, payment_id: str) -> PaymentView:
         """Return a payment or raise :class:`NotFoundError`."""
         row = await self._pool.fetchrow("SELECT * FROM payments WHERE payment_id = $1", payment_id)
@@ -140,6 +181,7 @@ class PostgresLedgerStore:
             raise NotFoundError(payment_id)
         return _view(row)
 
+    @_resilient
     async def transition(
         self,
         payment_id: str,
@@ -222,6 +264,7 @@ class PostgresLedgerStore:
             )
         return view
 
+    @_resilient
     async def entries(self) -> list[Entry]:
         """Return every entry, in log order."""
         rows = await self._pool.fetch("SELECT * FROM entries ORDER BY seq")
@@ -237,6 +280,7 @@ class PostgresLedgerStore:
             for r in rows
         ]
 
+    @_resilient
     async def post_transfer(
         self,
         idempotency_key: str,
@@ -274,20 +318,24 @@ class PostgresLedgerStore:
             await _insert_entries(conn, transaction_id, postings, None)
         return transaction_id
 
+    @_resilient
     async def balance(self, account_id: str) -> int:
         """Credits minus debits of one account, read from the primary."""
         async with self._pool.acquire() as conn:
             return await _balance(conn, account_id)
 
+    @_resilient
     async def transactions_by_key(self) -> dict[str, str]:
         """Return the transaction recorded for each idempotency key."""
         rows = await self._pool.fetch("SELECT key, transaction_id FROM idempotency_keys")
         return {r["key"]: r["transaction_id"] for r in rows}
 
+    @_resilient
     async def payments(self) -> list[PaymentView]:
         """Return every payment."""
         return [_view(r) for r in await self._pool.fetch("SELECT * FROM payments")]
 
+    @_resilient
     async def pending_events(self, limit: int = 100) -> list[PaymentEvent]:
         """Unpublished events in log order: may be published twice, never skipped."""
         rows = await self._pool.fetch(
@@ -297,16 +345,19 @@ class PostgresLedgerStore:
             PaymentEvent.model_validate({**json.loads(r["event"]), "seq": r["seq"]}) for r in rows
         ]
 
+    @_resilient
     async def mark_published(self, seqs: list[int]) -> None:
         """Record that the events with ``seqs`` reached the bus."""
         await self._pool.execute(
             "UPDATE outbox SET published = TRUE WHERE seq = ANY($1::bigint[])", seqs
         )
 
+    @_resilient
     async def last_seq(self) -> int:
         """Position of the newest event in the log."""
         return await self._pool.fetchval("SELECT COALESCE(MAX(seq), 0) FROM outbox")
 
+    @_resilient
     async def authorized(self, older_than_s: float) -> list[PaymentView]:
         """Return AUTHORIZED payments untouched for more than ``older_than_s``."""
         rows = await self._pool.fetch(
@@ -316,6 +367,7 @@ class PostgresLedgerStore:
         )
         return [_view(r) for r in rows]
 
+    @_resilient
     async def stuck(self, older_than_s: float) -> list[StuckPayment]:
         """Return PENDING and UNKNOWN payments untouched for more than ``older_than_s``."""
         rows = await self._pool.fetch(

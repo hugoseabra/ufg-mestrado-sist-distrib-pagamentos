@@ -3,7 +3,8 @@
 import os
 from typing import Annotated
 
-from fastapi import FastAPI, Header, HTTPException, Response
+from fastapi import FastAPI, Header, HTTPException, Request, Response
+from fastapi.responses import JSONResponse
 from pydantic import BaseModel
 
 from paycore.contracts import (
@@ -17,6 +18,7 @@ from paycore.errors import (
     IdempotencyConflictError,
     InsufficientFundsError,
     InvalidTransitionError,
+    LedgerUnavailableError,
     NotFoundError,
     ProviderDeclinedError,
     StaleLockError,
@@ -56,6 +58,11 @@ def create_app(
     if faults_enabled is None:
         faults_enabled = os.environ.get("FAULTS_ENABLED") == "1"
     app = FastAPI(title="payments")
+
+    @app.exception_handler(LedgerUnavailableError)
+    async def unavailable(_: Request, error: LedgerUnavailableError) -> JSONResponse:
+        """The ledger cannot confirm now (election, no quorum): resend with the same key."""
+        return JSONResponse({"detail": str(error)}, status_code=503)
 
     if faults_enabled:
 

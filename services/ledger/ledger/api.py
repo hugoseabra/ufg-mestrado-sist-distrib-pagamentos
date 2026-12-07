@@ -1,6 +1,7 @@
 """HTTP interface of the ledger service."""
 
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, HTTPException, Request
+from fastapi.responses import JSONResponse
 from pydantic import BaseModel
 
 from ledger.ports import LedgerStore
@@ -15,6 +16,7 @@ from paycore.errors import (
     IdempotencyConflictError,
     InsufficientFundsError,
     InvalidTransitionError,
+    LedgerUnavailableError,
     NotFoundError,
     StaleLockError,
     UnbalancedTransactionError,
@@ -43,6 +45,11 @@ class Published(BaseModel):
 def create_app(store: LedgerStore) -> FastAPI:
     """Build the ledger application around one store."""
     app = FastAPI(title="ledger")
+
+    @app.exception_handler(LedgerUnavailableError)
+    async def unavailable(_: Request, error: LedgerUnavailableError) -> JSONResponse:
+        """No primary or no quorum right now: 503, safe to retry with the same key."""
+        return JSONResponse({"detail": str(error)}, status_code=503)
 
     @app.get("/health")
     async def health() -> dict[str, str]:

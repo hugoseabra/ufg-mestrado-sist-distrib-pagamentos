@@ -14,7 +14,9 @@ from paysdk.client import PaymentsClient
 GATEWAY_URL = os.environ.get("GATEWAY_URL", "http://localhost:8080")
 BANK_URL = os.environ.get("BANK_URL", "http://localhost:8090")
 LEDGER_DSN = os.environ.get(
-    "SCENARIO_LEDGER_DSN", "postgresql://postgres:postgres@localhost:55433/ledger"
+    "SCENARIO_LEDGER_DSN",
+    "postgresql://postgres:postgres@localhost:5551,localhost:5552,localhost:5553,"
+    "localhost:5554,localhost:5555/postgres?target_session_attrs=read-write",
 )
 API_KEY = os.environ.get("SCENARIO_API_KEY", "test-merchant-key")
 

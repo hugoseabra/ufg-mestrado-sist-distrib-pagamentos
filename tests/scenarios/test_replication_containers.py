@@ -1,0 +1,143 @@
+"""CAP, Zoom 3 and Zoom 4 against the five-node ledger (D5, D6, D7, D10, D11, D16).
+
+Every test leaves the five nodes up and connected, whatever it broke.
+"""
+
+import asyncio
+import uuid
+from collections.abc import Iterator
+
+import httpx
+import ledger_nodes
+import pytest
+from stack import VIEWS_URL, Stack, payments_control
+
+pytestmark = pytest.mark.anyio
+
+
+@pytest.fixture(autouse=True)
+def five_nodes() -> Iterator[None]:
+    """Skip without the replicated ledger; put every node back afterwards."""
+    if not ledger_nodes.available():
+        pytest.skip("replicated ledger not reachable")
+    ledger_nodes.restore_all()
+    yield
+    ledger_nodes.restore_all()
+
+
+async def _card(stack: Stack, balance: int = 1_000_000) -> str:
+    """A fresh funded card; returns its token."""
+    card = f"4111{uuid.uuid4().int % 10**12:012d}"
+    opened = await stack.bank.post(
+        "/bank/accounts", json={"card_number": card, "balance_cents": balance}
+    )
+    opened.raise_for_status()
+    return await stack.sdk.tokenize(card)
+
+
+async def _ride(stack: Stack, token: str, merchant: str) -> str:
+    """Authorize and capture 10; return the payment id."""
+    run = uuid.uuid4().hex[:10]
+    payment = await stack.sdk.authorize(merchant, token, 1_000, key=f"A-{run}")
+    await stack.sdk.capture(payment.payment_id, 1_000, key=f"C-{run}")
+    return payment.payment_id
+
+
+async def _captured_on(node: str, payment_ids: list[str]) -> set[str]:
+    """Which of ``payment_ids`` have their capture entries on ``node``."""
+    rows = await ledger_nodes.entries_on(node) or []
+    return {pid for pid in payment_ids if any(r[1] == f"{pid}:capture" for r in rows)}
+
+
+async def test_primary_crash_loses_no_confirmed_write(stack: Stack):
+    """Zoom 4: the primary dies; a new one is elected; every confirmed capture is still there."""
+    token = await _card(stack)
+    merchant = f"m-{uuid.uuid4().hex[:8]}"
+    confirmed = [await _ride(stack, token, merchant) for _ in range(20)]
+
+    old = ledger_nodes.primary()
+    ledger_nodes.control("kill", old)
+    new = ledger_nodes.primary(exclude=frozenset({old}))
+
+    assert new != old
+    assert await _captured_on(new, confirmed) == set(confirmed)
+    stack.sdk._retries = 8  # writes resume once the ledger reconnects to the new primary
+    after = await _ride(stack, token, merchant)
+    assert await _captured_on(new, [after]) == {after}
+
+
+async def test_two_replicas_down_still_writes_three_down_refuses(stack: Stack):
+    """Zoom 4: with 2 of 5 nodes down the quorum (3) remains; with 3 down writes are refused."""
+    token = await _card(stack)
+    merchant = f"m-{uuid.uuid4().hex[:8]}"
+    leader = ledger_nodes.primary()
+    replicas = [n for n in ledger_nodes.NODES if n != leader]
+
+    for node in replicas[:2]:
+        ledger_nodes.control("stop", node)
+    await _ride(stack, token, merchant)
+
+    ledger_nodes.control("stop", replicas[2])
+    stack.sdk._retries = 0
+    with pytest.raises(httpx.HTTPStatusError) as refused:
+        await stack.sdk.authorize(merchant, token, 1_000, key=f"NOQ-{uuid.uuid4().hex}")
+    assert refused.value.response.status_code == 503
+
+
+async def test_partition_minority_refuses_writes(stack: Stack):
+    """CAP: the side with the primary and 1 replica refuses writes; reads still answer.
+
+    Three nodes are cut off. The statement and the notifications keep
+    answering (failure 5).
+    """
+    token = await _card(stack)
+    merchant = f"m-{uuid.uuid4().hex[:8]}"
+    before = await _ride(stack, token, merchant)
+    leader = ledger_nodes.primary()
+    majority = [n for n in ledger_nodes.NODES if n != leader][:3]
+
+    for node in majority:
+        ledger_nodes.partition("disconnect", node)
+    stack.sdk._retries = 0
+    with pytest.raises(httpx.HTTPStatusError) as refused:
+        await stack.sdk.authorize(merchant, token, 1_000, key=f"CAP-{uuid.uuid4().hex}")
+    assert refused.value.response.status_code == 503
+
+    async with httpx.AsyncClient(base_url=VIEWS_URL, timeout=5) as views:
+        statement = await views.get(f"/views/merchants/{merchant}")
+    assert statement.status_code == 200  # reads of derived data still answer
+    mailbox = await stack.bank.get("/mailbox", params={"payment_id": before})
+    assert mailbox.status_code == 200
+
+
+async def test_primary_order_is_same_on_all_replicas(stack: Stack):
+    """Zoom 3: 200 concurrent captures; every node has the same entries in the same order.
+
+    One payments replica runs its clock 3 hours ahead: the clocks are only
+    information, the order is the primary's log (D7, D16).
+    """
+    token = await _card(stack)
+    payments_control("POST", "/internal/clock", {"skew_s": 3 * 3600}, replicas=[1])
+    try:
+        # One merchant per payment: the per-merchant lock does not serialize them,
+        # so the 200 captures really race for the log.
+        authorized = [
+            await stack.sdk.authorize(
+                f"m-{uuid.uuid4().hex[:8]}", token, 100, key=f"Z3A-{uuid.uuid4().hex}"
+            )
+            for _ in range(200)
+        ]
+        await asyncio.gather(
+            *(
+                stack.sdk.capture(p.payment_id, 100, key=f"Z3C-{uuid.uuid4().hex}")
+                for p in authorized
+            )
+        )
+    finally:
+        payments_control("POST", "/internal/clock", {"skew_s": 0}, replicas=[1])
+
+    await asyncio.sleep(2)  # let every standby replay
+    logs = [await ledger_nodes.entries_on(node) for node in ledger_nodes.NODES]
+    assert all(log == logs[0] for log in logs), "replicas disagree on the order"
+    captured = {f"{p.payment_id}:capture" for p in authorized}
+    assert len({r[1] for r in logs[0] if r[1] in captured}) == 200

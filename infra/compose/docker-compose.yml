@@ -1,6 +1,6 @@
 # The whole platform in containers (simulation profile).
-# Phase 4: synchronous path + outbox -> Kafka -> consumers, Valkey, views DB.
-# The five-node Patroni group replaces ledger-db in phase 5.
+# Synchronous path, outbox -> Kafka -> consumers, Valkey, views DB, and the
+# ledger on five Patroni nodes with etcd (phase 5).
 name: payments
 
 x-service: &service
@@ -15,20 +15,156 @@ x-build: &build
   context: ../..
   dockerfile: Dockerfile
 
+x-patroni: &patroni
+  build:
+    context: ../rehearsal
+    dockerfile: Dockerfile.patroni
+  image: rehearsal-patroni:17
+  pull_policy: build
+  depends_on: [etcd1, etcd2, etcd3, etcd4, etcd5]
+  healthcheck:
+    test: ["CMD", "curl", "-fs", "http://localhost:8008/health"]
+    interval: 2s
+    timeout: 2s
+    retries: 90
+
 x-kafka-client: &kafka-client
   KAFKA_BOOTSTRAP: kafka:9092
   VALKEY_URL: redis://valkey:6379/0
 
 services:
-  ledger-db:
-    image: postgres:17
-    environment: { POSTGRES_PASSWORD: postgres, POSTGRES_DB: ledger }
-    ports: ["55433:5432"]
-    healthcheck:
-      test: ["CMD", "pg_isready", "-U", "postgres"]
-      interval: 2s
-      timeout: 2s
-      retries: 30
+  # The ledger: five PostgreSQL 17 nodes under Patroni, commit quorum 3 of 5
+  # (same configuration as the rehearsal), leader elected through etcd (D5, D6).
+  # The five etcd members also hold the per-account locks (D8).
+  etcd1:
+    image: quay.io/coreos/etcd:v3.5.17
+    command:
+      - etcd
+      - --name=etcd1
+      - --data-dir=/etcd-data
+      - --listen-client-urls=http://0.0.0.0:2379
+      - --advertise-client-urls=http://etcd1:2379
+      - --listen-peer-urls=http://0.0.0.0:2380
+      - --initial-advertise-peer-urls=http://etcd1:2380
+      - --initial-cluster=etcd1=http://etcd1:2380,etcd2=http://etcd2:2380,etcd3=http://etcd3:2380,etcd4=http://etcd4:2380,etcd5=http://etcd5:2380
+      - --initial-cluster-state=new
+      - --initial-cluster-token=payments
+    ports: ["23791:2379"]
+
+  etcd2:
+    image: quay.io/coreos/etcd:v3.5.17
+    command:
+      - etcd
+      - --name=etcd2
+      - --data-dir=/etcd-data
+      - --listen-client-urls=http://0.0.0.0:2379
+      - --advertise-client-urls=http://etcd2:2379
+      - --listen-peer-urls=http://0.0.0.0:2380
+      - --initial-advertise-peer-urls=http://etcd2:2380
+      - --initial-cluster=etcd1=http://etcd1:2380,etcd2=http://etcd2:2380,etcd3=http://etcd3:2380,etcd4=http://etcd4:2380,etcd5=http://etcd5:2380
+      - --initial-cluster-state=new
+      - --initial-cluster-token=payments
+    ports: ["23792:2379"]
+
+  etcd3:
+    image: quay.io/coreos/etcd:v3.5.17
+    command:
+      - etcd
+      - --name=etcd3
+      - --data-dir=/etcd-data
+      - --listen-client-urls=http://0.0.0.0:2379
+      - --advertise-client-urls=http://etcd3:2379
+      - --listen-peer-urls=http://0.0.0.0:2380
+      - --initial-advertise-peer-urls=http://etcd3:2380
+      - --initial-cluster=etcd1=http://etcd1:2380,etcd2=http://etcd2:2380,etcd3=http://etcd3:2380,etcd4=http://etcd4:2380,etcd5=http://etcd5:2380
+      - --initial-cluster-state=new
+      - --initial-cluster-token=payments
+    ports: ["23793:2379"]
+
+  etcd4:
+    image: quay.io/coreos/etcd:v3.5.17
+    command:
+      - etcd
+      - --name=etcd4
+      - --data-dir=/etcd-data
+      - --listen-client-urls=http://0.0.0.0:2379
+      - --advertise-client-urls=http://etcd4:2379
+      - --listen-peer-urls=http://0.0.0.0:2380
+      - --initial-advertise-peer-urls=http://etcd4:2380
+      - --initial-cluster=etcd1=http://etcd1:2380,etcd2=http://etcd2:2380,etcd3=http://etcd3:2380,etcd4=http://etcd4:2380,etcd5=http://etcd5:2380
+      - --initial-cluster-state=new
+      - --initial-cluster-token=payments
+    ports: ["23794:2379"]
+
+  etcd5:
+    image: quay.io/coreos/etcd:v3.5.17
+    command:
+      - etcd
+      - --name=etcd5
+      - --data-dir=/etcd-data
+      - --listen-client-urls=http://0.0.0.0:2379
+      - --advertise-client-urls=http://etcd5:2379
+      - --listen-peer-urls=http://0.0.0.0:2380
+      - --initial-advertise-peer-urls=http://etcd5:2380
+      - --initial-cluster=etcd1=http://etcd1:2380,etcd2=http://etcd2:2380,etcd3=http://etcd3:2380,etcd4=http://etcd4:2380,etcd5=http://etcd5:2380
+      - --initial-cluster-state=new
+      - --initial-cluster-token=payments
+    ports: ["23795:2379"]
+
+  ledger-pg1:
+    <<: *patroni
+    container_name: ledger-pg1
+    hostname: ledger-pg1
+    environment:
+      PATRONI_NAME: pg1
+      PATRONI_RESTAPI_CONNECT_ADDRESS: ledger-pg1:8008
+      PATRONI_POSTGRESQL_CONNECT_ADDRESS: ledger-pg1:5432
+      PATRONI_ETCD3_HOSTS: etcd1:2379,etcd2:2379,etcd3:2379,etcd4:2379,etcd5:2379
+    ports: ["5551:5432", "8021:8008"]
+
+  ledger-pg2:
+    <<: *patroni
+    container_name: ledger-pg2
+    hostname: ledger-pg2
+    environment:
+      PATRONI_NAME: pg2
+      PATRONI_RESTAPI_CONNECT_ADDRESS: ledger-pg2:8008
+      PATRONI_POSTGRESQL_CONNECT_ADDRESS: ledger-pg2:5432
+      PATRONI_ETCD3_HOSTS: etcd1:2379,etcd2:2379,etcd3:2379,etcd4:2379,etcd5:2379
+    ports: ["5552:5432", "8022:8008"]
+
+  ledger-pg3:
+    <<: *patroni
+    container_name: ledger-pg3
+    hostname: ledger-pg3
+    environment:
+      PATRONI_NAME: pg3
+      PATRONI_RESTAPI_CONNECT_ADDRESS: ledger-pg3:8008
+      PATRONI_POSTGRESQL_CONNECT_ADDRESS: ledger-pg3:5432
+      PATRONI_ETCD3_HOSTS: etcd1:2379,etcd2:2379,etcd3:2379,etcd4:2379,etcd5:2379
+    ports: ["5553:5432", "8023:8008"]
+
+  ledger-pg4:
+    <<: *patroni
+    container_name: ledger-pg4
+    hostname: ledger-pg4
+    environment:
+      PATRONI_NAME: pg4
+      PATRONI_RESTAPI_CONNECT_ADDRESS: ledger-pg4:8008
+      PATRONI_POSTGRESQL_CONNECT_ADDRESS: ledger-pg4:5432
+      PATRONI_ETCD3_HOSTS: etcd1:2379,etcd2:2379,etcd3:2379,etcd4:2379,etcd5:2379
+    ports: ["5554:5432", "8024:8008"]
+
+  ledger-pg5:
+    <<: *patroni
+    container_name: ledger-pg5
+    hostname: ledger-pg5
+    environment:
+      PATRONI_NAME: pg5
+      PATRONI_RESTAPI_CONNECT_ADDRESS: ledger-pg5:8008
+      PATRONI_POSTGRESQL_CONNECT_ADDRESS: ledger-pg5:5432
+      PATRONI_ETCD3_HOSTS: etcd1:2379,etcd2:2379,etcd3:2379,etcd4:2379,etcd5:2379
+    ports: ["5555:5432", "8025:8008"]
 
   views-db:
     image: postgres:17
@@ -86,8 +222,14 @@ services:
     build: { <<: *build, args: { SERVICE: ledger } }
     environment:
       LEDGER_BACKEND: postgres
-      LEDGER_DSN: postgresql://postgres:postgres@ledger-db:5432/ledger
-    depends_on: { ledger-db: { condition: service_healthy } }
+      LEDGER_DSN: postgresql://postgres:postgres@ledger-pg1:5432,ledger-pg2:5432,ledger-pg3:5432,ledger-pg4:5432,ledger-pg5:5432/postgres?target_session_attrs=read-write
+      LEDGER_COMMAND_TIMEOUT_S: "3"
+    depends_on:
+      ledger-pg1: { condition: service_healthy }
+      ledger-pg2: { condition: service_healthy }
+      ledger-pg3: { condition: service_healthy }
+      ledger-pg4: { condition: service_healthy }
+      ledger-pg5: { condition: service_healthy }
 
   ext-sim:
     <<: *service
@@ -119,6 +261,8 @@ services:
       ANTIFRAUD_URL: http://antifraud:8000
       ANTIFRAUD_TIMEOUT_S: "0.3"
       ANTIFRAUD_FAIL_OPEN_MAX_CENTS: "10000"
+      ETCD_ENDPOINTS: http://etcd1:2379,http://etcd2:2379,http://etcd3:2379,http://etcd4:2379,http://etcd5:2379
+      LOCK_TTL_S: "5"
       # Simulation profile only: tests arm breakpoints; a crash exits the process
       # and the restart policy brings the replica back.
       FAULTS_ENABLED: "1"

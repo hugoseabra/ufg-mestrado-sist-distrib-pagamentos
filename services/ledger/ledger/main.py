@@ -30,7 +30,9 @@ _store = _Deferred()
 async def _lifespan(_: FastAPI) -> AsyncIterator[None]:
     """Open the store at startup and close it at shutdown."""
     _store.store = await open_store(
-        os.environ.get("LEDGER_BACKEND", "postgres"), os.environ.get("LEDGER_DSN")
+        os.environ.get("LEDGER_BACKEND", "postgres"),
+        os.environ.get("LEDGER_DSN"),
+        float(os.environ.get("LEDGER_COMMAND_TIMEOUT_S", "5")),
     )
     yield
     if hasattr(_store.store, "close"):

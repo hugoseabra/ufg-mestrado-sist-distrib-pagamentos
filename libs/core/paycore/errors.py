@@ -29,5 +29,13 @@ class InsufficientFundsError(PaymentError):
     """The account would go below zero."""
 
 
+class LedgerUnavailableError(PaymentError):
+    """The ledger could not confirm: no primary right now (election, partition) or timeout.
+
+    The outcome of a write that timed out is unknown to the caller; repeating
+    it with the same idempotency key is always safe.
+    """
+
+
 class IdempotencyConflictError(PaymentError):
     """A key already used for a different request or a different operation (D4)."""

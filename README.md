@@ -8,7 +8,7 @@ O código é todo em inglês. A documentação é em português.
 
 ## Situação atual
 
-Fases 1 a 4 concluídas no código: caminho feliz, idempotência e falhas de comunicação, retenção, e caminho assíncrono. Os níveis com contêineres rodam na sua máquina.
+Fases 1 a 5 concluídas no código: caminho feliz, idempotência e falhas de comunicação, retenção, caminho assíncrono, e replicação e coordenação. Os níveis com contêineres rodam na sua máquina.
 
 | Parte | Situação |
 |---|---|
@@ -20,7 +20,8 @@ Fases 1 a 4 concluídas no código: caminho feliz, idempotência e falhas de com
 | Idempotência por chave, `UNKNOWN`, resolvedor de pendências, pontos de parada | Pronto (Zoom 1, Fig. 8.21, falhas 2 e 3) |
 | Retenção com validade, liberação, captura parcial, reembolso, expiração | Pronto (Zoom 2, falhas 7, 8 e 9) |
 | Caixa de saída, Kafka, notificações, visões, análise de fraude, antifraude | Pronto (falha 6 e bordas dos consumidores) |
-| Réplicas no livro-razão, trava, integração, conciliação, regiões, carga | Fases 5 a 8 |
+| Livro-razão em 5 nós Patroni (quórum 3 de 5), trava por conta com versão no etcd, repasses | Pronto (CAP, Zooms 3 e 4) |
+| Integração com provedores, conciliação, regiões, carga | Fases 6 a 8 |
 
 Enquanto a caixa de saída e o Kafka não existem (Fase 4), a captura é síncrona.
 

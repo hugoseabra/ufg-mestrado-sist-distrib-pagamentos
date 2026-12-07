@@ -18,6 +18,7 @@ from paycore.errors import (
     IdempotencyConflictError,
     InsufficientFundsError,
     InvalidTransitionError,
+    LedgerUnavailableError,
     NotFoundError,
     StaleLockError,
     UnbalancedTransactionError,
@@ -37,6 +38,8 @@ def _raise_domain_error(response: httpx.Response) -> None:
     """Turn the ledger's HTTP errors back into domain errors."""
     if response.status_code == 404:
         raise NotFoundError(response.json().get("detail", "not found"))
+    if response.status_code == 503:
+        raise LedgerUnavailableError(response.json().get("detail", "ledger unavailable"))
     if response.status_code == 409:
         detail = response.json().get("detail", {})
         error = _CONFLICTS.get(detail.get("code"), InvalidTransitionError)
@@ -44,12 +47,31 @@ def _raise_domain_error(response: httpx.Response) -> None:
     response.raise_for_status()
 
 
+class _LedgerClient:
+    """The ledger's HTTP client: no answer means "ledger unavailable", never a crash."""
+
+    def __init__(self, client: httpx.AsyncClient) -> None:
+        self._client = client
+
+    async def get(self, *args, **kwargs) -> httpx.Response:
+        try:
+            return await self._client.get(*args, **kwargs)
+        except httpx.TransportError as error:
+            raise LedgerUnavailableError(f"ledger did not answer: {error!r}") from error
+
+    async def post(self, *args, **kwargs) -> httpx.Response:
+        try:
+            return await self._client.post(*args, **kwargs)
+        except httpx.TransportError as error:
+            raise LedgerUnavailableError(f"ledger did not answer: {error!r}") from error
+
+
 class HttpLedger:
     """LedgerPort adapter that calls the ledger service over HTTP."""
 
     def __init__(self, client: httpx.AsyncClient) -> None:
         """Keep the client that reaches the ledger service."""
-        self._client = client
+        self._client = _LedgerClient(client)
 
     async def create_pending(self, payment: NewPayment) -> PaymentView:
         """Record a payment as PENDING together with its idempotency key."""
