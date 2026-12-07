@@ -13,6 +13,8 @@ import ledger_nodes
 import pytest
 from stack import VIEWS_URL, Stack, eventually, payments_control
 
+from paycore.states import PaymentState
+
 pytestmark = pytest.mark.anyio
 
 
@@ -36,10 +38,26 @@ async def _card(stack: Stack, balance: int = 1_000_000) -> str:
     return await stack.sdk.tokenize(card)
 
 
+async def _authorized(stack: Stack, merchant: str, token: str, amount: int, key: str):
+    """Authorize; while the outcome is UNKNOWN (bank answer late), resend with the same key.
+
+    That is the client's side of the protocol (Zoom 1, D4): a capture of an
+    UNKNOWN payment is refused (409), so the client settles it first.
+    """
+    payment = await stack.sdk.authorize(merchant, token, amount, key=key)
+    for _ in range(10):
+        if payment.state is not PaymentState.UNKNOWN:
+            break
+        await asyncio.sleep(0.5)
+        payment = await stack.sdk.authorize(merchant, token, amount, key=key)
+    assert payment.state is PaymentState.AUTHORIZED, payment.state
+    return payment
+
+
 async def _ride(stack: Stack, token: str, merchant: str) -> str:
     """Authorize and capture 10; return the payment id."""
     run = uuid.uuid4().hex[:10]
-    payment = await stack.sdk.authorize(merchant, token, 1_000, key=f"A-{run}")
+    payment = await _authorized(stack, merchant, token, 1_000, f"A-{run}")
     await stack.sdk.capture(payment.payment_id, 1_000, key=f"C-{run}")
     return payment.payment_id
 
@@ -204,8 +222,8 @@ async def test_primary_order_is_same_on_all_replicas(stack: Stack, say):
         # One merchant per payment: the per-merchant lock does not serialize them,
         # so the 200 captures really race for the log.
         authorized = [
-            await stack.sdk.authorize(
-                f"m-{uuid.uuid4().hex[:8]}", token, 100, key=f"Z3A-{uuid.uuid4().hex}"
+            await _authorized(
+                stack, f"m-{uuid.uuid4().hex[:8]}", token, 100, f"Z3A-{uuid.uuid4().hex}"
             )
             for _ in range(200)
         ]
