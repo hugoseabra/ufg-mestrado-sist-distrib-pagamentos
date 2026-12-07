@@ -79,3 +79,23 @@ async def test_gateway_refuses_unknown_api_key(platform: Platform):
 
     assert response.status_code == 401
     assert platform.ledger_store.transactions_by_key() == {}
+
+
+async def test_capture_of_declined_payment_does_not_touch_bank(platform: Platform):
+    """A capture the state machine refuses is stopped before the bank is called."""
+    platform.bank.open_account(CARD, balance_cents=3_000)
+    token = await platform.sdk.tokenize(CARD)
+    declined = await platform.sdk.authorize(
+        merchant_id="rides", card_token=token, amount_cents=4_000, key="K1"
+    )
+
+    response = await platform.gateway.post(
+        f"/payments/{declined.payment_id}/capture",
+        headers={API_KEY_HEADER: TEST_API_KEY, IDEMPOTENCY_HEADER: "K2"},
+        json={"amount_cents": 4_000},
+    )
+
+    assert response.status_code == 409
+    assert platform.bank.account(CARD).balance_cents == 3_000
+    assert platform.ledger_store.entries() == []
+    assert_safety(platform)

@@ -3,7 +3,17 @@
 import httpx
 
 from paycore.contracts import NewPayment, PaymentView, Posting, ProviderResult, TransitionRequest
+from paycore.errors import InvalidTransitionError, NotFoundError
 from paycore.states import PaymentState
+
+
+def _raise_domain_error(response: httpx.Response) -> None:
+    """Turn the ledger's HTTP errors back into domain errors."""
+    if response.status_code == 404:
+        raise NotFoundError(response.json().get("detail", "not found"))
+    if response.status_code == 409:
+        raise InvalidTransitionError(response.json().get("detail", "conflict"))
+    response.raise_for_status()
 
 
 class HttpLedger:
@@ -16,13 +26,13 @@ class HttpLedger:
     async def create_pending(self, payment: NewPayment) -> PaymentView:
         """Record a payment as PENDING together with its idempotency key."""
         response = await self._client.post("/payments", json=payment.model_dump())
-        response.raise_for_status()
+        _raise_domain_error(response)
         return PaymentView.model_validate(response.json())
 
     async def get_payment(self, payment_id: str) -> PaymentView:
         """Return the current state of a payment."""
         response = await self._client.get(f"/payments/{payment_id}")
-        response.raise_for_status()
+        _raise_domain_error(response)
         return PaymentView.model_validate(response.json())
 
     async def transition(
@@ -43,7 +53,7 @@ class HttpLedger:
         response = await self._client.post(
             f"/payments/{payment_id}/transitions", json=request.model_dump()
         )
-        response.raise_for_status()
+        _raise_domain_error(response)
         return PaymentView.model_validate(response.json())
 
 

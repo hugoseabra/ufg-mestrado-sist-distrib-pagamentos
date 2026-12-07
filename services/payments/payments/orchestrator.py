@@ -9,7 +9,7 @@ import uuid
 from paycore.contracts import AuthorizeRequest, Direction, NewPayment, PaymentView, Posting
 from paycore.errors import ProviderDeclinedError
 from paycore.ports import LedgerPort, ProviderPort
-from paycore.states import PaymentState
+from paycore.states import PaymentState, assert_transition
 
 CLEARING_ACCOUNT = "clearing:bank"
 
@@ -45,10 +45,16 @@ class PaymentOrchestrator:
     ) -> PaymentView:
         """Debit a reserved amount and post the matching ledger transaction.
 
+        The state is checked before the bank is called: a capture the ledger
+        would refuse must never reach the bank, or the bank would hold a debit
+        the ledger does not know about.
+
         Raises:
+            InvalidTransitionError: the payment cannot be captured in its state.
             ProviderDeclinedError: the bank refused the capture.
         """
         payment = await self._ledger.get_payment(payment_id)
+        assert_transition(payment.state, PaymentState.CAPTURED)
         result = await self._provider.capture(payment.provider_reference or "", amount_cents)
         if not result.approved:
             raise ProviderDeclinedError(result.reason or "capture_declined")
