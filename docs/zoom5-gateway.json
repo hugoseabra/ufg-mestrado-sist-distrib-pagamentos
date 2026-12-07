@@ -1,0 +1,56 @@
+{
+  "service_ms": 20.0,
+  "overhead_ms": 5.91917334439418,
+  "points": [
+    {
+      "utilization": 0.3,
+      "requests": 1285,
+      "measured_ms": 35.86667921555879,
+      "p95_ms": 96.21742899980745,
+      "formula_ms": 28.571428571428573,
+      "predicted_ms": 34.49060191582275,
+      "expected_low_ms": 31.82488510785884,
+      "expected_high_ms": 37.49048964516866
+    },
+    {
+      "utilization": 0.5,
+      "requests": 1800,
+      "measured_ms": 47.489120001113555,
+      "p95_ms": 127.38330999991376,
+      "formula_ms": 40.0,
+      "predicted_ms": 45.91917334439418,
+      "expected_low_ms": 41.070147640945905,
+      "expected_high_ms": 52.27334430182967
+    },
+    {
+      "utilization": 0.7,
+      "requests": 2999,
+      "measured_ms": 62.65129531143509,
+      "p95_ms": 162.47052600010647,
+      "formula_ms": 66.66666666666666,
+      "predicted_ms": 72.58584001106084,
+      "expected_low_ms": 61.04488177996203,
+      "expected_high_ms": 89.33671647764936
+    },
+    {
+      "utilization": 0.8,
+      "requests": 4500,
+      "measured_ms": 119.97141598888629,
+      "p95_ms": 315.33121700022093,
+      "formula_ms": 100.00000000000001,
+      "predicted_ms": 105.9191733443942,
+      "expected_low_ms": 85.53435743836228,
+      "expected_high_ms": 138.43480785556275
+    },
+    {
+      "utilization": 0.9,
+      "requests": 9000,
+      "measured_ms": 167.45321680555895,
+      "p95_ms": 503.4588140001688,
+      "formula_ms": 200.00000000000003,
+      "predicted_ms": 205.9191733443942,
+      "expected_low_ms": 148.74921973624043,
+      "expected_high_ms": 299.68153950723007
+    }
+  ]
+}

@@ -10,7 +10,7 @@ Os conceitos seguem o livro *Distributed Systems*, 4ª ed., de van Steen e Tanen
 
 As três perguntas da capa viram invariantes conferidos depois de cada cenário: **foi pago** (todo pagamento chega a um estado final), **uma vez só** (nenhuma chave de idempotência tem dois efeitos; débitos = créditos) e **todos concordam** (as cinco réplicas do livro-razão têm os mesmos lançamentos, na mesma ordem).
 
-> **Evidências:** capturas de execuções reais (viagem, queda do primário, quórum, respostas perdidas, retenção, conciliação, rastro no Jaeger, fórmula de R) e a história de como os testes são feitos estão em [EVIDENCIES.md](EVIDENCIES.md).
+> **Evidências:** capturas de execuções reais (viagem, queda do primário, quórum, rede cortada em dois lados, respostas perdidas, retenção, conciliação, Valkey real, rastro no Jaeger, curva de R medida pelo gateway) e a história de como os testes são feitos estão em [EVIDENCIES.md](EVIDENCIES.md).
 
 ## Situação
 
@@ -35,6 +35,7 @@ Requisitos: Python 3.13, `make` e Docker (para os níveis com contêineres). Det
 make install        # ambiente virtual e dependências
 make test           # níveis sem contêineres: unitário, memória, integração (sem banco, pula)
 make battery        # sobe tudo (duas regiões) e roda a bateria de contêineres 3 vezes, com relatório
+make evidence       # sobe tudo e grava a saída narrada de cada cenário em reports/evidence/
 ```
 
 Por partes:

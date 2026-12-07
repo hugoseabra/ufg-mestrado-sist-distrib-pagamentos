@@ -42,9 +42,12 @@ A primeira subida constrói as imagens (inclusive a do Patroni) e leva alguns mi
 make test-scenarios          # cada cenário narra seus passos (-s)
 make test-load-scenarios     # Zoom 5 pelos contêineres
 make battery                 # sobe as duas regiões e roda a bateria 3 vezes
+make evidence                # sobe as duas regiões e grava a saída narrada de cada cenário
 ```
 
 O `make battery` grava em `reports/battery-<data>/` um relatório HTML por rodada e um `summary.txt`. Ele falha se qualquer rodada falhar: um cenário intermitente conta como falha.
+
+O `make evidence` roda cada arquivo de cenário uma vez e grava a saída do terminal, com cores, em `reports/evidence/`. São esses arquivos que viram as imagens do [EVIDENCIES.md](../EVIDENCIES.md) (`scripts/render_capture.py` converte um deles em PNG). Com `LOAD=1 make evidence`, o Zoom 5 pelos contêineres entra junto.
 
 ## 4. Durante a apresentação
 
@@ -63,7 +66,9 @@ Não suba o ensaio junto com a plataforma: os dois usam bastante memória.
 
 ## Rodar sem Docker (processos locais)
 
-Os cenários aceitam variáveis que apontam para processos locais, em vez de contêineres. Foi assim que eles foram validados durante o desenvolvimento, com PostgreSQL 16, Patroni e etcd locais:
+Numa máquina Linux, como root, o conjunto roda como processos: `make local-up`, `make test-local`, `make local-down`. O passo a passo e o mecanismo do corte de rede estão em [infra/local/README.md](../infra/local/README.md).
+
+Os cenários são os mesmos arquivos dos contêineres. O que muda são as variáveis de ambiente, que o `infra/local/scenario.env` define:
 
 | Variável | Para quê |
 |---|---|
@@ -71,7 +76,11 @@ Os cenários aceitam variáveis que apontam para processos locais, em vez de con
 | `SCENARIO_PAYMENTS_URLS` | URLs das réplicas de `payments`, separadas por vírgula (em vez de `docker compose exec`) |
 | `SCENARIO_PG_PORT_BASE`, `SCENARIO_REST_PORT_BASE` | Portas dos nós (`base + N`) |
 | `SCENARIO_NODE_CMD`, `SCENARIO_PARTITION_CMD` | Comando para parar, iniciar, derrubar ou isolar um nó (`{action}`, `{node}`) |
-| `REHEARSAL_NODE_CMD` | O mesmo, para o ensaio isolado |
+| `SCENARIO_SPLIT_CMD`, `SCENARIO_HEAL_CMD` | Corte da rede em dois lados (`{nodes}`) e a cura. Sem elas, o cenário de dois lados é pulado |
+| `SCENARIO_NODE_SQL_CMD` | SQL rodado no próprio nó (`{node}`, `{sql}`), que funciona mesmo com o nó isolado |
+| `REHEARSAL_NODE_CMD` | O mesmo de `SCENARIO_NODE_CMD`, para o ensaio isolado |
+
+Os testes de integração usam o adaptador real quando a variável dele existe: `LEDGER_DSN` (PostgreSQL), `ETCD_ENDPOINTS` (etcd) e `VALKEY_URL` (Valkey).
 
 ## Problemas conhecidos
 

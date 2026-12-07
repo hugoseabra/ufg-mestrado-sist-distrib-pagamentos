@@ -1,6 +1,6 @@
 # Evidências
 
-Este documento mostra o sistema funcionando e conta como os testes são feitos. Cada imagem é a captura de uma execução real, feita em 7 de dezembro de 2026, com a saída do terminal reproduzida como saiu.
+Este documento mostra o sistema funcionando e conta como os testes são feitos. Cada imagem vem de uma execução real, feita em 7 de dezembro de 2026: a saída do terminal reproduzida como saiu, uma tela do Jaeger ou, na imagem 15, um gráfico das medições.
 
 ## Onde as evidências foram geradas
 
@@ -12,9 +12,11 @@ As execuções aconteceram no ambiente de desenvolvimento, sem Docker. Cada comp
 | Coordenação e travas | **etcd 3.5.17**, 3 membros |
 | Serviços | `gateway`, 2 réplicas de `payments`, `ledger`, `integration`, `reconciliation`, `ext_sim`, cada um num processo `uvicorn` |
 | Rastreamento | **Jaeger 1.62** recebendo OpenTelemetry de todos os serviços |
-| Kafka, Valkey, segunda região | Não disponíveis neste ambiente; essa parte foi exercitada no **nível em memória**, que roda o mesmo código dos serviços no mesmo processo |
+| Marcas e contadores | **Valkey 8.1.12**, compilado do código-fonte |
+| Corte de rede | `iptables` descartando os pacotes entre os dois lados, com os processos no ar ([infra/local](infra/local/README.md)) |
+| Kafka e segunda região | Não disponíveis neste ambiente; essa parte foi exercitada no **nível em memória**, que roda o mesmo código dos serviços no mesmo processo |
 
-Na máquina do Hugo, o mesmo conjunto roda em contêineres com `make battery` (Kafka, Valkey, Jaeger e a segunda região inclusive). Os cenários são os mesmos arquivos: só as variáveis de ambiente mudam (ver [docs/como-rodar.md](docs/como-rodar.md#rodar-sem-docker-processos-locais)).
+Na máquina do Hugo, o mesmo conjunto roda em contêineres com `make battery` (Kafka, Valkey, Jaeger e a segunda região inclusive), e `make evidence` grava a saída de cada cenário para virar imagem aqui. Os cenários são os mesmos arquivos: só as variáveis de ambiente mudam (ver [docs/como-rodar.md](docs/como-rodar.md#rodar-sem-docker-processos-locais)).
 
 ## Como os testes são feitos
 
@@ -26,7 +28,7 @@ Cada afirmação dos slides vira um teste que **quebra alguma coisa de propósit
 
 1. **Unitário** (`tests/unit`): regras locais isoladas, como a máquina de estados, a partida dobrada e o banco simulado.
 2. **Memória** (`tests/memory`): todos os serviços sobem no mesmo processo. As chamadas HTTP passam por transporte ASGI, sem rede, e o barramento, as travas e os contadores usam adaptadores em memória. É a lógica distribuída inteira, sem Docker. Também é a reserva se o Docker falhar na sala.
-3. **Integração** (`tests/integration`): os mesmos contratos, rodados contra o adaptador em memória **e** contra o real (PostgreSQL, etcd). Se os dois passam no mesmo teste, o adaptador real cumpre o contrato.
+3. **Integração** (`tests/integration`): os mesmos contratos, rodados contra o adaptador em memória **e** contra o real (PostgreSQL, etcd, Valkey). Se os dois passam no mesmo teste, o adaptador real cumpre o contrato.
 4. **Cenários** (`tests/scenarios`): a estrutura completa no ar. O teste é só mais um cliente: usa o SDK, como o aplicativo de mobilidade usaria.
 
 ### Como as falhas são injetadas
@@ -37,6 +39,7 @@ Cada afirmação dos slides vira um teste que **quebra alguma coisa de propósit
 | Resposta que se perde | O gateway executa o pedido e devolve 504 (`gateway.drop_reply`) |
 | Banco lento, mudo ou que perde a resposta | Controles do simulador (`/control/faults`): `delay`, `drop`, `lose_reply` |
 | Nó do livro-razão cai ou é isolado | `kill -9`, `stop` ou desligamento da rede do nó, por um comando configurável (Docker ou processo local) |
+| Rede cortada em dois lados | `iptables` descarta os pacotes entre dois grupos de nós; nenhum processo para (só nos processos locais) |
 | Relógio errado | Uma réplica de `payments` roda adiantada (`/internal/clock`); o banco simulado tem relógio próprio que o teste adianta |
 | Provedor fora do ar | `/control/providers/{nome}/down` |
 | Divergência na liquidação | `/control/settlement` planta linha faltando, valor diferente ou linha estranha |
@@ -137,7 +140,21 @@ Cada imagem traz duas partes: **o que mostra** (o que ler nela) e **por que impo
 
 **Por que importa:** a eleição foi automática e o nó que caiu voltou sem intervenção manual, já subordinado ao novo líder. É o que permite à plataforma seguir escrevendo depois de uma falha.
 
-### 9. Falha 10 e conciliação
+### 9. CAP — a rede cortada em dois
+
+![Partição de rede em dois lados](docs/img/14-partition.png)
+
+**O que mostra:** a rede é cortada com o primário `pg4` e uma réplica de um lado, e três réplicas, o etcd e os serviços do outro. Nenhum processo é parado. O teste narra o que cada lado faz:
+- **lado menor:** sem alcançar o etcd, `pg4` deixa de ser primário em 8 s e recusa escrita; `pg1` ainda responde leitura, com dado antigo;
+- **lado maior:** `pg5` é eleito em 21 s e confirma 3 capturas durante a partição;
+- **depois da cura:** `pg4` volta como réplica em 12 s, e o `patronictl list` mostra os 5 nós na mesma linha do tempo, com `Lag` 0 e as 8 capturas.
+
+**Por que importa:**
+- É o teorema CAP acontecendo: com a rede partida, só o lado com maioria aceita escrita. O outro lado prefere ficar indisponível para escrita a criar uma segunda versão do livro-razão (D5, D10).
+- O antigo primário não depende de ninguém avisá-lo. Ele mesmo se rebaixa quando perde o etcd, e por isso nunca há dois primários aceitando escrita.
+- Parar um processo e cortar a rede são falhas diferentes, e este teste achou um defeito que os outros não achavam. Um nó parado recusa a conexão na hora; um nó isolado não responde nada. O `ledger` procurava o primário percorrendo a lista de nós em ordem, com um prazo único, e ficava preso no nó isolado sem chegar ao primário novo. Agora ele pergunta a todos os nós ao mesmo tempo (`connect_to_primary`), e a troca custa o tempo de uma conexão.
+
+### 10. Falha 10 e conciliação
 
 ![Integração e conciliação](docs/img/07-integration.png)
 
@@ -151,7 +168,7 @@ Cada imagem traz duas partes: **o que mostra** (o que ler nela) e **por que impo
 - A troca de provedor só acontece quando nada foi feito no primeiro. Por isso não há cobrança dupla.
 - Do que escapa a tudo isso, a conciliação é a última defesa: corrige com lançamento novo, sem editar o passado (D9, D12).
 
-### 10. Falha 6, consumidores e idempotência (nível em memória)
+### 11. Falha 6, consumidores e idempotência (nível em memória)
 
 ![Assíncrono e idempotência](docs/img/08-async-memory.png)
 
@@ -159,7 +176,18 @@ Cada imagem traz duas partes: **o que mostra** (o que ler nela) e **por que impo
 
 **Por que importa:** com o evento gravado na mesma transação do lançamento (D12) e consumidores que reconhecem o que já aplicaram (D3), a fila pode entregar de novo, atrasar ou embaralhar, e o resultado continua igual ao livro-razão. Aqui o Kafka é substituído por um barramento em memória com as mesmas garantias de entrega.
 
-### 11. Zoom 6, Fig. 8.21 e trava (nível em memória)
+### 12. Marcas e contadores no Valkey real
+
+![Valkey real](docs/img/15-valkey.png)
+
+**O que mostra:**
+- o contrato de marcas e contadores passando contra o adaptador em memória e contra um **Valkey 8.1.12** real: marcar uma vez só, 50 marcações simultâneas com um único vencedor, contador com prazo, e eventos entregues três vezes aplicados uma vez;
+- um consumidor que reinicia, com conexão nova, e ainda pula o que já tinha aplicado;
+- o serviço `integration` recebendo o mesmo aviso do provedor duas vezes e aplicando uma; a marca desse aviso (`notice:...`) aparece no Valkey.
+
+**Por que importa:** o consumidor idempotente depende de um detalhe: a marca de "já apliquei" precisa valer para todas as réplicas e sobreviver a um reinício, e duas réplicas que marcam ao mesmo tempo não podem ganhar as duas. Um dicionário em memória não prova nada disso. Aqui é o `SET NX` do Valkey real que decide (D3, D11). O que ainda falta para este caminho é o Kafka no lugar do barramento em memória.
+
+### 13. Zoom 6, Fig. 8.21 e trava (nível em memória)
 
 ![Regiões, Fig. 8.21 e trava](docs/img/09-regions-memory.png)
 
@@ -173,7 +201,7 @@ Cada imagem traz duas partes: **o que mostra** (o que ler nela) e **por que impo
 - A Fig. 8.21 explica por que a chave é necessária: sem ela, nenhuma estratégia de reenvio acerta sempre.
 - O token da trava impede que um processo que perdeu a vez grave por cima de quem a recebeu depois (D8).
 
-### 12. Zoom 5 — R = S / (1 − U)
+### 14. Zoom 5 — R = S / (1 − U)
 
 ![Zoom 5](docs/img/10-load-memory.png)
 
@@ -189,28 +217,64 @@ O tempo de serviço é 2 ms, o do slide (20 ms) dividido por 10 para a execuçã
 
 **Por que importa:** o tempo de resposta não cresce em linha reta com a carga. De 50% para 90% de uso, ele quintuplica. Por isso a escala automática mira manter U longe de 1, e dobrar réplicas derruba o tempo de resposta muito mais do que pela metade (D2).
 
-### 13. A bateria sem contêineres
+### 15. Zoom 5 pelo gateway — a curva inteira
+
+![Zoom 5 pelo gateway](docs/img/16-zoom5-gateway.png)
+
+**O que mostra:** o tempo de resposta médio medido por HTTP real, do cliente ao `gateway` e ao `payments`, em cinco níveis de uso, com S = 20 ms:
+
+| U | Requisições | R medido | S / (1 − U) | Com o caminho HTTP | Faixa esperada (95%) |
+|---|---|---|---|---|---|
+| 0,3 | 1285 | 35,9 ms | 28,6 ms | 34,5 ms | 32 a 37 ms |
+| 0,5 | 1800 | 47,5 ms | 40,0 ms | 45,9 ms | 41 a 52 ms |
+| 0,7 | 2999 | 62,7 ms | 66,7 ms | 72,6 ms | 61 a 89 ms |
+| 0,8 | 4500 | 120,0 ms | 100,0 ms | 105,9 ms | 86 a 138 ms |
+| 0,9 | 9000 | 167,5 ms | 200,0 ms | 205,9 ms | 149 a 300 ms |
+
+- A linha tracejada é a fórmula pura. A linha cheia soma 5,9 ms, o custo fixo do caminho HTTP, medido antes com quase nenhuma carga (U = 0,05), quando não há fila.
+- As barras cinza vêm de uma simulação da mesma fila com o mesmo número de requisições: mostram onde a média cai em 95% das execuções.
+- Os cinco pontos medidos caem dentro da faixa.
+
+**Por que importa:**
+- A fórmula vale no sistema de verdade, e não só no modelo em memória da imagem anterior: a curva medida dobra para cima do mesmo jeito conforme U se aproxima de 1 (D2).
+- A diferença para a fórmula pura tem causa conhecida. O caminho HTTP custa um valor fixo, que não entra na fila e por isso se soma a R sem ser multiplicado por 1 / (1 − U).
+- Perto da saturação, uma medição sozinha oscila muito. Em U = 0,9, a média de 9 mil requisições pode cair de 149 a 300 ms. Um alarme de latência nessa região precisa de janelas longas.
+
+### 16. A bateria sem contêineres
 
 ![Bateria](docs/img/11-all.png)
 
-**O que mostra:** 113 testes passando: unitário, memória e integração. Na integração, contra o PostgreSQL com Patroni e o etcd reais.
+**O que mostra:** 125 testes passando: unitário, memória e integração. Na integração, contra o PostgreSQL com Patroni, o etcd e o Valkey reais.
 
-**Por que importa:** os mesmos contratos passam com os adaptadores em memória e com os reais. Isso mostra que o nível em memória, usado nas imagens 10 e 11, exercita o mesmo comportamento do sistema real.
+**Por que importa:** os mesmos contratos passam com os adaptadores em memória e com os reais. Isso mostra que o nível em memória, usado nas imagens 11 e 13, exercita o mesmo comportamento do sistema real.
 
 ---
 
 ## O que estas evidências não cobrem
 
-- **Kafka, Valkey e a segunda região em contêineres** não rodaram aqui; a lógica correspondente foi mostrada no nível em memória. Os cenários de contêiner que dependem deles (`test_async_containers.py`, a parte de leitura do CAP e `test_regions_containers.py`) rodam com `make battery`.
-- **CAP com partição de rede**: o cenário usa `docker network disconnect` e só roda em contêineres.
-- **Zoom 5 pelos contêineres** (S = 20 ms através do gateway): `make test-load-scenarios`. Uma medição local pelo gateway deu 45,5 ms para os 40 ms esperados em U = 0,5.
+- **Kafka e a segunda região** não rodaram aqui; a lógica correspondente aparece no nível em memória (imagens 11 e 13). Os cenários que dependem deles são `test_async_containers.py` e `test_regions_containers.py`.
+- **A parte de leitura do CAP em contêineres**: com a escrita recusada, o extrato e os avisos continuam respondendo. O extrato é alimentado pelo Kafka, então esse trecho também depende dele.
+- **O corte em dois lados em contêineres**: a imagem 9 vem dos processos locais. O `docker network disconnect` isola um contêiner por vez, e o cenário de contêiner (`test_partition_minority_refuses_writes`) usa esse corte.
+- **Zoom 5 com duas réplicas pelo gateway**: a imagem 15 mede uma réplica. Dobrar as réplicas pelo gateway está no cenário de contêiner (`make test-load-scenarios`).
+
+Tudo isso roda na máquina do Hugo com `make evidence`, que grava a saída de cada cenário em `reports/evidence/`.
 
 ## Como reproduzir
 
 ```bash
 make install
 make battery              # tudo em contêineres, 3 rodadas, relatórios HTML em reports/
+make evidence             # tudo em contêineres, 1 rodada, saída narrada em reports/evidence/
 make test-load            # Zoom 5 em memória
 ```
 
-Para gerar capturas como estas: os cenários com `-s` imprimem a narração; o Jaeger fica em <http://localhost:16686>.
+As capturas dos processos locais (Linux, root, sem Docker) saem assim; os detalhes estão em [infra/local/README.md](infra/local/README.md):
+
+```bash
+make local-up test-local                                   # inclui o corte de rede em dois lados
+PYTHONPATH=libs/core .venv/bin/python scripts/zoom5_curve.py   # mede a curva do Zoom 5
+python3 scripts/zoom5_chart.py reports/zoom5.json docs/img/16-zoom5-gateway.png   # as medições desta imagem: docs/zoom5-gateway.json
+.venv/bin/python scripts/render_capture.py saida.txt imagem.png --title "título"
+```
+
+Os cenários com `-s` imprimem a narração; o Jaeger fica em <http://localhost:16686>.
