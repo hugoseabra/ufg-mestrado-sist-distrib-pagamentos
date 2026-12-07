@@ -1,0 +1,42 @@
+# Shared configuration of the five nodes; each node sets its name and
+# addresses through PATRONI_* environment variables in the compose file.
+scope: ledger
+restapi:
+  listen: 0.0.0.0:8008
+etcd3:
+  hosts: etcd1:2379,etcd2:2379,etcd3:2379
+bootstrap:
+  dcs:
+    ttl: 10
+    loop_wait: 2
+    retry_timeout: 5
+    # Quorum commit: the primary waits for 2 of the 4 standbys (3 of 5 copies).
+    synchronous_mode: quorum
+    synchronous_node_count: 2
+    # Strict: with fewer than 2 standbys left, writes wait instead of
+    # silently dropping to asynchronous replication.
+    synchronous_mode_strict: true
+    postgresql:
+      use_pg_rewind: true
+      parameters:
+        wal_level: replica
+        hot_standby: "on"
+        max_wal_senders: 10
+        max_replication_slots: 10
+  initdb:
+    - encoding: UTF8
+    - data-checksums
+  pg_hba:
+    - host replication replicator 0.0.0.0/0 md5
+    - host all all 0.0.0.0/0 md5
+postgresql:
+  listen: 0.0.0.0:5432
+  data_dir: /var/lib/postgresql/data/patroni
+  pgpass: /tmp/pgpass
+  authentication:
+    superuser:
+      username: postgres
+      password: postgres
+    replication:
+      username: replicator
+      password: replicator

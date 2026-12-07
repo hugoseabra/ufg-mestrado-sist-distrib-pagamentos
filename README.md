@@ -8,21 +8,22 @@ O código é todo em inglês. A documentação é em português.
 
 ## Situação atual
 
-Esta é a primeira etapa: o caminho feliz da viagem, com todos os serviços rodando no mesmo processo.
+Fase 1 (esqueleto e caminho feliz) concluída no código. Os níveis com contêineres rodam na sua máquina.
 
 | Parte | Situação |
 |---|---|
 | Regras locais (máquina de estados, partida dobrada) | Pronto, com testes |
 | Viagem de ponta a ponta em memória | Pronto, com testes |
-| Livro-razão em PostgreSQL | A fazer |
-| Estrutura em contêineres (`docker compose`) | A fazer |
-| Idempotência, retenção com validade, fila, réplicas, regiões | A fazer, nas próximas etapas |
+| Livro-razão em PostgreSQL (lançamentos imutáveis, soma zero conferida pelo banco) | Pronto, com testes (`make pg-up test-postgres`) |
+| Estrutura em contêineres (`docker compose`) e viagem em contêineres | Pronto (`make up test-scenarios`) |
+| Ensaio isolado: 5 PostgreSQL com Patroni, quórum 3 de 5 | Pronto (`make rehearsal`) |
+| Idempotência, retenção com validade, fila, réplicas no livro-razão, regiões | Fases 2 a 8 |
 
-Enquanto o livro-razão em PostgreSQL e os contêineres não existem, a captura é feita de forma síncrona e o livro-razão fica em memória.
+Enquanto a caixa de saída e o Kafka não existem (Fase 4), a captura é síncrona.
 
 ## Como rodar
 
-Requisitos: Python 3.13 e `make`.
+Requisitos: Python 3.13, `make` e Docker (para os níveis com contêineres).
 
 ```bash
 make install   # cria o ambiente virtual e instala as dependências

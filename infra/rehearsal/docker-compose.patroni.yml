@@ -1,0 +1,112 @@
+# Phase 1 rehearsal: five PostgreSQL 17 nodes managed by Patroni in quorum
+# mode (3 of 5 copies), leader election through a three-member etcd group.
+# Isolated from the platform on purpose; phase 5 moves the ledger onto it.
+name: rehearsal
+
+x-patroni: &patroni
+  build:
+    context: .
+    dockerfile: Dockerfile.patroni
+  image: rehearsal-patroni:17
+  depends_on: [etcd1, etcd2, etcd3]
+  healthcheck:
+    test: ["CMD", "curl", "-fs", "http://localhost:8008/health"]
+    interval: 2s
+    timeout: 2s
+    retries: 60
+
+services:
+  etcd1:
+    image: quay.io/coreos/etcd:v3.5.17
+    container_name: rehearsal-etcd1
+    command:
+      - etcd
+      - --name=etcd1
+      - --data-dir=/etcd-data
+      - --listen-client-urls=http://0.0.0.0:2379
+      - --advertise-client-urls=http://etcd1:2379
+      - --listen-peer-urls=http://0.0.0.0:2380
+      - --initial-advertise-peer-urls=http://etcd1:2380
+      - --initial-cluster=etcd1=http://etcd1:2380,etcd2=http://etcd2:2380,etcd3=http://etcd3:2380
+      - --initial-cluster-state=new
+      - --initial-cluster-token=rehearsal
+
+  etcd2:
+    image: quay.io/coreos/etcd:v3.5.17
+    container_name: rehearsal-etcd2
+    command:
+      - etcd
+      - --name=etcd2
+      - --data-dir=/etcd-data
+      - --listen-client-urls=http://0.0.0.0:2379
+      - --advertise-client-urls=http://etcd2:2379
+      - --listen-peer-urls=http://0.0.0.0:2380
+      - --initial-advertise-peer-urls=http://etcd2:2380
+      - --initial-cluster=etcd1=http://etcd1:2380,etcd2=http://etcd2:2380,etcd3=http://etcd3:2380
+      - --initial-cluster-state=new
+      - --initial-cluster-token=rehearsal
+
+  etcd3:
+    image: quay.io/coreos/etcd:v3.5.17
+    container_name: rehearsal-etcd3
+    command:
+      - etcd
+      - --name=etcd3
+      - --data-dir=/etcd-data
+      - --listen-client-urls=http://0.0.0.0:2379
+      - --advertise-client-urls=http://etcd3:2379
+      - --listen-peer-urls=http://0.0.0.0:2380
+      - --initial-advertise-peer-urls=http://etcd3:2380
+      - --initial-cluster=etcd1=http://etcd1:2380,etcd2=http://etcd2:2380,etcd3=http://etcd3:2380
+      - --initial-cluster-state=new
+      - --initial-cluster-token=rehearsal
+
+  pg1:
+    <<: *patroni
+    container_name: rehearsal-pg1
+    hostname: pg1
+    environment:
+      PATRONI_NAME: pg1
+      PATRONI_RESTAPI_CONNECT_ADDRESS: pg1:8008
+      PATRONI_POSTGRESQL_CONNECT_ADDRESS: pg1:5432
+    ports: ["5541:5432", "8011:8008"]
+
+  pg2:
+    <<: *patroni
+    container_name: rehearsal-pg2
+    hostname: pg2
+    environment:
+      PATRONI_NAME: pg2
+      PATRONI_RESTAPI_CONNECT_ADDRESS: pg2:8008
+      PATRONI_POSTGRESQL_CONNECT_ADDRESS: pg2:5432
+    ports: ["5542:5432", "8012:8008"]
+
+  pg3:
+    <<: *patroni
+    container_name: rehearsal-pg3
+    hostname: pg3
+    environment:
+      PATRONI_NAME: pg3
+      PATRONI_RESTAPI_CONNECT_ADDRESS: pg3:8008
+      PATRONI_POSTGRESQL_CONNECT_ADDRESS: pg3:5432
+    ports: ["5543:5432", "8013:8008"]
+
+  pg4:
+    <<: *patroni
+    container_name: rehearsal-pg4
+    hostname: pg4
+    environment:
+      PATRONI_NAME: pg4
+      PATRONI_RESTAPI_CONNECT_ADDRESS: pg4:8008
+      PATRONI_POSTGRESQL_CONNECT_ADDRESS: pg4:5432
+    ports: ["5544:5432", "8014:8008"]
+
+  pg5:
+    <<: *patroni
+    container_name: rehearsal-pg5
+    hostname: pg5
+    environment:
+      PATRONI_NAME: pg5
+      PATRONI_RESTAPI_CONNECT_ADDRESS: pg5:8008
+      PATRONI_POSTGRESQL_CONNECT_ADDRESS: pg5:5432
+    ports: ["5545:5432", "8015:8008"]

@@ -38,7 +38,7 @@ pythonpath = [
     "tests",
 ]
 testpaths = ["tests"]
-addopts = "-ra"
+addopts = "-ra -m 'not scenario and not rehearsal'"
 markers = [
     "postgres: needs a PostgreSQL reachable at LEDGER_DSN",
     "scenario: needs the docker compose stack",
