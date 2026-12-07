@@ -58,6 +58,7 @@ markers = [
     "scenario: needs the docker compose stack",
     "rehearsal: needs the Patroni rehearsal stack",
     "etcd: needs an etcd reachable at ETCD_ENDPOINTS",
+    "valkey: needs a Valkey reachable at VALKEY_URL",
     "load: measures response times under load (slow)",
 ]
 

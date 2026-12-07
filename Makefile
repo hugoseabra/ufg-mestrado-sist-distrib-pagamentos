@@ -4,7 +4,7 @@ VENV   ?= .venv
 BIN    := $(VENV)/bin
 
 .DEFAULT_GOAL := help
-.PHONY: help battery test-load-scenarios up-regions down-regions install lint format test test-load test-unit test-memory test-postgres pg-up pg-down up down test-scenarios stats rehearsal rehearsal-down report clean
+.PHONY: help battery evidence local-up local-down test-local test-load-scenarios up-regions down-regions install lint format test test-load test-unit test-memory test-postgres pg-up pg-down up down test-scenarios stats rehearsal rehearsal-down report clean
 
 help: ## List the available commands
 	@grep -E '^[a-z-]+:.*##' $(MAKEFILE_LIST) | awk 'BEGIN {FS = ":.*## "}; {printf "  %-14s %s\n", $$1, $$2}'
@@ -59,6 +59,27 @@ REGIONS := $(COMPOSE) -f infra/compose/docker-compose.region-b.yml --profile reg
 battery: ## Phase 8: everything up, the battery three times, HTML reports in reports/
 	$(MAKE) up-regions
 	BIN=$(BIN) scripts/battery.sh
+
+evidence: ## Everything up, each container scenario once, terminal output saved in reports/evidence/
+	$(MAKE) up-regions
+	BIN=$(BIN) scripts/evidence.sh
+
+PATRONI_PY ?= python3
+LOCAL_SCENARIOS := tests/scenarios/test_ride_containers.py tests/scenarios/test_communication_containers.py \
+	tests/scenarios/test_holds_containers.py tests/scenarios/test_integration_containers.py \
+	tests/scenarios/test_replication_containers.py
+
+local-up: ## Linux as root, no Docker: ledger cluster and services as processes (infra/local)
+	$(PATRONI_PY) infra/local/cluster.py up
+	BIN=$(BIN) infra/local/platform.sh up
+
+local-down: ## Stop the local processes and remove their data
+	infra/local/platform.sh down
+	$(PATRONI_PY) infra/local/cluster.py down
+
+test-local: ## Scenarios against the local processes, with the real two-sided network cut
+	export PATRONI_PY=$(PATRONI_PY); . infra/local/scenario.env && $(BIN)/pytest -v -s -m "scenario and not load" $(LOCAL_SCENARIOS) \
+		--deselect tests/scenarios/test_replication_containers.py::test_partition_minority_refuses_writes
 
 up-regions: ## Start the platform plus the second region and the bridge (Zoom 6)
 	$(REGIONS) up -d --build --wait

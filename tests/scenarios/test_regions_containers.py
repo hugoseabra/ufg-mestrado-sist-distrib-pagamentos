@@ -69,7 +69,7 @@ async def _ride(gateway: httpx.AsyncClient, bank: httpx.AsyncClient, merchant: s
     captured.raise_for_status()
 
 
-async def test_partition_between_regions(stack: Stack):
+async def test_partition_between_regions(stack: Stack, say):
     """Each region serves its accounts during the cut; the transfer waits and then arrives."""
     if not await _second_region_up():
         pytest.skip("second region not running: make up-regions")
@@ -78,6 +78,7 @@ async def test_partition_between_regions(stack: Stack):
     await _ride(stack.gateway, stack.bank, sender)
 
     _wan("disconnect")
+    say("enlace entre as regiões cortado")
     try:
         sent = await stack.gateway.post(
             "/interregion/transfers",
@@ -90,17 +91,21 @@ async def test_partition_between_regions(stack: Stack):
             },
         )
         assert sent.status_code == 201
+        say("transferência de 10,00 da região a para a b: aceita em a, fica na fila")
         async with (
             httpx.AsyncClient(base_url=GATEWAY_B, timeout=10) as gateway_b,
             httpx.AsyncClient(base_url=BANK_B, timeout=10) as bank_b,
         ):
             await _ride(gateway_b, bank_b, f"local-{uuid.uuid4().hex[:6]}")  # b serves its own
         await _ride(stack.gateway, stack.bank, sender)  # a serves its own
+        say("durante o corte, cada região atende os pagamentos das suas contas")
         async with httpx.AsyncClient(base_url=LEDGER_B, timeout=5) as ledger_b:
             balance = await ledger_b.get(f"/accounts/merchant:{receiver}/balance")
             assert balance.json()["balance_cents"] == 0  # still waiting in the queue
+        say("o destino na região b ainda não recebeu: saldo 0")
     finally:
         _wan("connect")
+    say("enlace restabelecido")
 
     async with httpx.AsyncClient(base_url=LEDGER_B, timeout=5) as ledger_b:
 
@@ -109,22 +114,25 @@ async def test_partition_between_regions(stack: Stack):
             return response.json()["balance_cents"] == 1_000
 
         assert await eventually(arrived, timeout_s=60)
+    say("a transferência chegou à região b: saldo 10,00, uma única vez")
 
 
-async def test_payment_goes_to_the_region_of_the_account(stack: Stack):
+async def test_payment_goes_to_the_region_of_the_account(stack: Stack, say):
     """The client calls region a; the merchant is of region b: the payment is made in b."""
     if not await _second_region_up():
         pytest.skip("second region not running: make up-regions")
     async with httpx.AsyncClient(base_url=BANK_B, timeout=10) as bank_b:
         merchant = f"b-{uuid.uuid4().hex[:8]}"
         await _ride(stack.gateway, bank_b, merchant)  # card of region b, through gateway a
+    say(f"cliente chama o gateway da região a; o lojista {merchant} é da região b")
     async with httpx.AsyncClient(base_url=LEDGER_B, timeout=5) as ledger_b:
         balance = await ledger_b.get(f"/accounts/merchant:{merchant}/balance")
     assert balance.json()["balance_cents"] == 4_000
+    say("o pagamento foi feito e lançado na região b: saldo 40,00 no livro-razão de b")
 
 
 @pytest.mark.load
-async def test_response_time_follows_the_formula(stack: Stack):
+async def test_response_time_follows_the_formula(stack: Stack, say):
     """Zoom 5: R = S / (1 - U) with S = 20 ms; doubling the replicas lowers U and R.
 
     One replica: about 40 ms at U = 0.5 and 200 ms at U = 0.9. Two replicas at
@@ -142,6 +150,9 @@ async def test_response_time_follows_the_formula(stack: Stack):
     finally:
         subprocess.run(shlex.split(SCALE_CMD.format(n=2)), check=True, capture_output=True)
     doubled = await run_load(work, rate_per_s=0.9 / SERVICE_S, requests=3_000, seed=3)
+    say(f"1 réplica, U = 0,5: R medido {half.mean_s * 1000:.0f} ms (fórmula: 40 ms)")
+    say(f"1 réplica, U = 0,9: R medido {high.mean_s * 1000:.0f} ms (fórmula: 200 ms)")
+    say(f"2 réplicas, mesma chegada (U = 0,45 cada): R medido {doubled.mean_s * 1000:.0f} ms")
 
     assert half.mean_s == pytest.approx(SERVICE_S / 0.5, rel=0.35)
     assert high.mean_s == pytest.approx(SERVICE_S / 0.1, rel=0.35)

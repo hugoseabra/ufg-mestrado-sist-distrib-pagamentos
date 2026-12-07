@@ -22,6 +22,12 @@ PARTITION_CMD = os.environ.get(
     "SCENARIO_PARTITION_CMD", "docker network {action} payments_default ledger-{node}"
 )
 DATABASE = os.environ.get("SCENARIO_LEDGER_DB", "postgres")
+# Two-sided cut (a group of nodes on one side, everything else on the other) and
+# SQL run on a node itself, which still works when the node is cut off. There is
+# no default: without these the two-sided scenario is skipped.
+SPLIT_CMD = os.environ.get("SCENARIO_SPLIT_CMD", "")
+HEAL_CMD = os.environ.get("SCENARIO_HEAL_CMD", "")
+NODE_SQL_CMD = os.environ.get("SCENARIO_NODE_SQL_CMD", "")
 
 
 def dsn(node: str) -> str:
@@ -46,6 +52,29 @@ def partition(action: str, node: str) -> None:
     subprocess.run(
         shlex.split(PARTITION_CMD.format(action=action, node=node)), check=True, capture_output=True
     )
+
+
+def can_split() -> bool:
+    """Whether this environment can cut the network in two sides."""
+    return bool(SPLIT_CMD and HEAL_CMD and NODE_SQL_CMD)
+
+
+def split(side: list[str]) -> None:
+    """Cut the network in two: ``side`` on one side, every other node and service on the other."""
+    subprocess.run(
+        shlex.split(SPLIT_CMD.format(nodes=" ".join(side))), check=True, capture_output=True
+    )
+
+
+def heal() -> None:
+    """Remove the two-sided cut."""
+    subprocess.run(shlex.split(HEAL_CMD), check=True, capture_output=True)
+
+
+def sql_on(node: str, statement: str) -> subprocess.CompletedProcess:
+    """Run ``statement`` on the node itself (not over the network); never raises."""
+    command = NODE_SQL_CMD.format(node=node, sql=shlex.quote(statement))
+    return subprocess.run(shlex.split(command), capture_output=True, text=True)
 
 
 def primary(timeout_s: float = 40.0, exclude: frozenset[str] = frozenset()) -> str:
@@ -82,6 +111,8 @@ def wait_all_running(timeout_s: float = 90.0) -> None:
 
 def restore_all() -> None:
     """Reconnect and start every node, then wait for them."""
+    if HEAL_CMD:
+        heal()
     for node in NODES:
         try:
             partition("connect", node)

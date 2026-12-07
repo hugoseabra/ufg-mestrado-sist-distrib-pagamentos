@@ -42,13 +42,15 @@ async def _messages(stack: Stack, payment_id: str) -> list[dict]:
     return (await stack.bank.get("/mailbox", params={"payment_id": payment_id})).json()
 
 
-async def test_ride_notification_arrives(stack: Stack):
+async def test_ride_notification_arrives(stack: Stack, say):
     """Slide 6, last step: the merchant is told the ride was captured."""
     _, payment_id = await _ride(stack)
+    say("corrida capturada; o evento foi gravado com o lançamento e vai para o Kafka")
 
     messages = await eventually(lambda: _two(stack, payment_id), timeout_s=30)
 
     assert "capturado" in messages[-1]["text"]
+    say(f"o lojista recebeu {len(messages)} avisos; o último: {messages[-1]['text']!r}")
 
 
 async def _two(stack: Stack, payment_id: str) -> list[dict] | None:
@@ -57,12 +59,13 @@ async def _two(stack: Stack, payment_id: str) -> list[dict] | None:
     return messages if len(messages) >= 2 else None
 
 
-async def test_duplicate_notification_is_ignored(stack: Stack):
+async def test_duplicate_notification_is_ignored(stack: Stack, say):
     """Failure 6: the ride's events are published again; the merchant is still told once each."""
     _, payment_id = await _ride(stack)
     await eventually(lambda: _two(stack, payment_id), timeout_s=30)
 
     events = await _events_of(payment_id)
+    say(f"os {len(events)} eventos da corrida são publicados de novo no Kafka (entrega duplicada)")
     producer = AIOKafkaProducer(bootstrap_servers=KAFKA_EXTERNAL)
     await producer.start()
     try:
@@ -76,7 +79,9 @@ async def test_duplicate_notification_is_ignored(stack: Stack):
         await eventually(
             lambda: _skipped_at_least(notifications, before + len(events)), timeout_s=30
         )
+    say("o consumidor reconheceu as repetidas pela marca no Valkey e pulou todas")
     assert len(await _messages(stack, payment_id)) == 2
+    say("o lojista continua com 2 avisos: nenhum repetido")
 
 
 async def _skipped_at_least(client: httpx.AsyncClient, n: int) -> bool:
@@ -109,9 +114,10 @@ async def _events_of(payment_id: str) -> list[tuple[bytes, bytes]]:
     return found
 
 
-async def test_views_follow_the_ledger(stack: Stack):
+async def test_views_follow_the_ledger(stack: Stack, say):
     """The merchant's statement shows the captured ride once the views catch up (D11)."""
     merchant, _ = await _ride(stack)
+    say("corrida de 40,00 capturada no livro-razão")
 
     async with httpx.AsyncClient(base_url=VIEWS_URL) as views:
 
@@ -120,7 +126,9 @@ async def test_views_follow_the_ledger(stack: Stack):
 
         assert await eventually(lambda: _equals(balance, 4_000), timeout_s=30)
         drift = (await views.get("/views/drift")).json()
+    say("o extrato do lojista, montado a partir dos eventos, chegou a 40,00")
     assert drift["drift"] >= 0
+    say(f"atraso do extrato em relação ao livro-razão: {drift['drift']} evento(s)")
 
 
 async def _equals(read, expected) -> bool:
@@ -128,7 +136,7 @@ async def _equals(read, expected) -> bool:
     return await read() == expected
 
 
-async def test_antifraud_timeout_applies_the_failure_policy(stack: Stack):
+async def test_antifraud_timeout_applies_the_failure_policy(stack: Stack, say):
     """The antifraud is slow: small amounts pass, large ones are declined."""
     run = uuid.uuid4().hex[:8]
     card = f"4111{uuid.uuid4().int % 10**12:012d}"
@@ -136,6 +144,7 @@ async def test_antifraud_timeout_applies_the_failure_policy(stack: Stack):
     token = await stack.sdk.tokenize(card)
     async with httpx.AsyncClient(base_url=ANTIFRAUD_URL) as antifraud:
         await antifraud.post("/control/delay", json={"seconds": 1})
+        say("antifraude lento (1 s): o prazo estoura e vale a política de falha")
         try:
             small = await stack.sdk.authorize(f"m-{run}", token, 5_000, key=f"S-{run}")
             large = await stack.sdk.authorize(f"m-{run}", token, 50_000, key=f"L-{run}")
@@ -143,4 +152,6 @@ async def test_antifraud_timeout_applies_the_failure_policy(stack: Stack):
             await antifraud.post("/control/delay", json={"seconds": 0})
 
     assert small.state is PaymentState.AUTHORIZED
+    say("valor pequeno (50,00): passa sem a resposta do antifraude")
     assert large.state is PaymentState.DECLINED
+    say("valor alto (500,00): recusado sem a resposta do antifraude")

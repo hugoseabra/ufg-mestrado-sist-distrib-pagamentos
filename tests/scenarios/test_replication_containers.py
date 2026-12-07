@@ -4,13 +4,14 @@ Every test leaves the five nodes up and connected, whatever it broke.
 """
 
 import asyncio
+import time
 import uuid
 from collections.abc import Iterator
 
 import httpx
 import ledger_nodes
 import pytest
-from stack import VIEWS_URL, Stack, payments_control
+from stack import VIEWS_URL, Stack, eventually, payments_control
 
 pytestmark = pytest.mark.anyio
 
@@ -91,7 +92,7 @@ async def test_two_replicas_down_still_writes_three_down_refuses(stack: Stack, s
     say(f"{replicas[2]} também fora: 2 de 5, a escrita é recusada (503)")
 
 
-async def test_partition_minority_refuses_writes(stack: Stack):
+async def test_partition_minority_refuses_writes(stack: Stack, say):
     """CAP: the side with the primary and 1 replica refuses writes; reads still answer.
 
     Three nodes are cut off. The statement and the notifications keep
@@ -105,16 +106,86 @@ async def test_partition_minority_refuses_writes(stack: Stack):
 
     for node in majority:
         ledger_nodes.partition("disconnect", node)
+    say(f"{', '.join(majority)} isolados da rede: o primário {leader} fica com 1 réplica")
     stack.sdk._retries = 0
     with pytest.raises(httpx.HTTPStatusError) as refused:
         await stack.sdk.authorize(merchant, token, 1_000, key=f"CAP-{uuid.uuid4().hex}")
     assert refused.value.response.status_code == 503
+    say("sem quórum (2 de 5), a escrita é recusada (503)")
 
     async with httpx.AsyncClient(base_url=VIEWS_URL, timeout=5) as views:
         statement = await views.get(f"/views/merchants/{merchant}")
     assert statement.status_code == 200  # reads of derived data still answer
     mailbox = await stack.bank.get("/mailbox", params={"payment_id": before})
     assert mailbox.status_code == 200
+    say("o extrato e os avisos, que são dados derivados, continuam respondendo")
+
+
+async def test_partition_two_sides_majority_writes_minority_refuses(stack: Stack, say):
+    """CAP with the network cut in two: the majority side keeps writing, the minority refuses.
+
+    The primary and one replica end up on one side; three replicas, etcd and the
+    services on the other. No process is stopped: only the packets between the
+    two sides are dropped. After the cut is healed the five nodes agree and no
+    confirmed capture was lost (D5, D6).
+    """
+    if not ledger_nodes.can_split():
+        pytest.skip("no two-sided cut in this environment (SCENARIO_SPLIT_CMD)")
+    token = await _card(stack)
+    merchant = f"m-{uuid.uuid4().hex[:8]}"
+    before = [await _ride(stack, token, merchant) for _ in range(5)]
+    old = ledger_nodes.primary()
+    companion = next(n for n in ledger_nodes.NODES if n != old)
+    minority = [old, companion]
+    majority = [n for n in ledger_nodes.NODES if n not in minority]
+    say(f"antes: primário {old}, {len(before)} capturas confirmadas")
+
+    ledger_nodes.split(minority)
+    cut_at = time.monotonic()
+    sides = f"{{{', '.join(minority)}}} | {{{', '.join(majority)}, etcd, serviços}}"
+    say(f"rede cortada em dois: {sides}")
+    alive = ledger_nodes.sql_on(companion, "SELECT 1")
+    assert alive.returncode == 0
+    say("nenhum processo parou: os dois lados seguem no ar, sem se enxergar")
+
+    async def stepped_down() -> bool:
+        probe = ledger_nodes.sql_on(old, "SELECT pg_is_in_recovery()")
+        return probe.returncode != 0 or probe.stdout.strip() == "t"
+
+    await eventually(stepped_down, timeout_s=45, every_s=0.5)
+    say(f"lado menor: sem o etcd, {old} deixa de ser primário em {time.monotonic() - cut_at:.0f} s")
+    refused = ledger_nodes.sql_on(old, "DELETE FROM entries WHERE false")
+    assert refused.returncode != 0
+    reason = "somente leitura" if "read-only" in refused.stderr else "não aceita conexões"
+    say(f"lado menor: escrita em {old} recusada ({reason})")
+
+    new = ledger_nodes.primary(timeout_s=60, exclude=frozenset(minority))
+    assert new in majority
+    say(f"lado maior: {new} eleito primário em {time.monotonic() - cut_at:.0f} s")
+    stack.sdk._retries = 8  # writes resume once the ledger reconnects to the new primary
+    during = [await _ride(stack, token, merchant) for _ in range(3)]
+    assert await _captured_on(new, during) == set(during)
+    say(f"lado maior: {len(during)} capturas confirmadas durante a partição")
+
+    stale = ledger_nodes.sql_on(
+        companion, f"SELECT count(*) FROM entries WHERE transaction_id = '{during[0]}:capture'"
+    )
+    assert stale.returncode == 0 and stale.stdout.strip() == "0"
+    say(f"lado menor: {companion} ainda responde leitura, mas não vê as capturas novas")
+
+    ledger_nodes.heal()
+    healed_at = time.monotonic()
+    ledger_nodes.wait_all_running()
+    everything = before + during
+
+    async def all_nodes_have_everything() -> bool:
+        held = [await _captured_on(node, everything) for node in ledger_nodes.NODES]
+        return all(h == set(everything) for h in held)
+
+    await eventually(all_nodes_have_everything, timeout_s=60, every_s=0.5)
+    assert ledger_nodes.primary() == new
+    say(f"rede curada: {old} volta como réplica em {time.monotonic() - healed_at:.0f} s")
+    say(f"os 5 nós têm as {len(everything)} capturas: nenhuma confirmada se perdeu")
 
 
 async def test_primary_order_is_same_on_all_replicas(stack: Stack, say):
@@ -124,6 +195,9 @@ async def test_primary_order_is_same_on_all_replicas(stack: Stack, say):
     information, the order is the primary's log (D7, D16).
     """
     token = await _card(stack)
+    # The burst may outrun the bank's deadline on a small machine: a capture that
+    # times out is resent with the same key, as any client would (D4).
+    stack.sdk._retries = 8
     payments_control("POST", "/internal/clock", {"skew_s": 3 * 3600}, replicas=[1])
     say("uma réplica de payments com o relógio 3 h adiantado; 200 capturas concorrentes")
     try:
