@@ -113,6 +113,8 @@ services:
       - --initial-cluster-token=payments
     ports: ["23795:2379"]
 
+  # Patroni REST on the host: ports <prefix>1 to <prefix>5 (8021 to 8025). If one of
+  # them is taken on your machine, set LEDGER_REST_PORT_PREFIX (the scenarios read it too).
   ledger-pg1:
     <<: *patroni
     container_name: ledger-pg1
@@ -122,7 +124,7 @@ services:
       PATRONI_RESTAPI_CONNECT_ADDRESS: ledger-pg1:8008
       PATRONI_POSTGRESQL_CONNECT_ADDRESS: ledger-pg1:5432
       PATRONI_ETCD3_HOSTS: etcd1:2379,etcd2:2379,etcd3:2379,etcd4:2379,etcd5:2379
-    ports: ["5551:5432", "8021:8008"]
+    ports: ["5551:5432", "${LEDGER_REST_PORT_PREFIX:-802}1:8008"]
 
   ledger-pg2:
     <<: *patroni
@@ -133,7 +135,7 @@ services:
       PATRONI_RESTAPI_CONNECT_ADDRESS: ledger-pg2:8008
       PATRONI_POSTGRESQL_CONNECT_ADDRESS: ledger-pg2:5432
       PATRONI_ETCD3_HOSTS: etcd1:2379,etcd2:2379,etcd3:2379,etcd4:2379,etcd5:2379
-    ports: ["5552:5432", "8022:8008"]
+    ports: ["5552:5432", "${LEDGER_REST_PORT_PREFIX:-802}2:8008"]
 
   ledger-pg3:
     <<: *patroni
@@ -144,7 +146,7 @@ services:
       PATRONI_RESTAPI_CONNECT_ADDRESS: ledger-pg3:8008
       PATRONI_POSTGRESQL_CONNECT_ADDRESS: ledger-pg3:5432
       PATRONI_ETCD3_HOSTS: etcd1:2379,etcd2:2379,etcd3:2379,etcd4:2379,etcd5:2379
-    ports: ["5553:5432", "8023:8008"]
+    ports: ["5553:5432", "${LEDGER_REST_PORT_PREFIX:-802}3:8008"]
 
   ledger-pg4:
     <<: *patroni
@@ -155,7 +157,7 @@ services:
       PATRONI_RESTAPI_CONNECT_ADDRESS: ledger-pg4:8008
       PATRONI_POSTGRESQL_CONNECT_ADDRESS: ledger-pg4:5432
       PATRONI_ETCD3_HOSTS: etcd1:2379,etcd2:2379,etcd3:2379,etcd4:2379,etcd5:2379
-    ports: ["5554:5432", "8024:8008"]
+    ports: ["5554:5432", "${LEDGER_REST_PORT_PREFIX:-802}4:8008"]
 
   ledger-pg5:
     <<: *patroni
@@ -166,7 +168,7 @@ services:
       PATRONI_RESTAPI_CONNECT_ADDRESS: ledger-pg5:8008
       PATRONI_POSTGRESQL_CONNECT_ADDRESS: ledger-pg5:5432
       PATRONI_ETCD3_HOSTS: etcd1:2379,etcd2:2379,etcd3:2379,etcd4:2379,etcd5:2379
-    ports: ["5555:5432", "8025:8008"]
+    ports: ["5555:5432", "${LEDGER_REST_PORT_PREFIX:-802}5:8008"]
 
   views-db:
     image: postgres:17

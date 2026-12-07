@@ -85,5 +85,5 @@ Os testes de integração usam o adaptador real quando a variável dele existe: 
 ## Problemas conhecidos
 
 - **`.lock` no `.git`**: se o git reclamar de `index.lock`, apague o arquivo (`rm .git/index.lock`) depois de conferir que nenhum git está rodando.
-- **Porta ocupada**: `lsof -i :<porta>` mostra quem usa.
+- **Porta ocupada**: `sudo lsof -nP -iTCP:<porta> -sTCP:LISTEN` mostra quem usa (sem `sudo`, processos de outros usuários não aparecem). Se for uma das portas REST do Patroni (8021 a 8025), dá para trocá-las sem achar o culpado: `LEDGER_REST_PORT_PREFIX=1802 make evidence` publica em 18021 a 18025, e os cenários leem a mesma variável.
 - **Memória**: a plataforma com duas regiões tem dezenas de contêineres. Meça com `make stats` e anote em `docs/fase-1-medicoes.md`. Se faltar, reduza `payments` para 1 réplica antes de mexer no quórum.

@@ -16,7 +16,12 @@ import httpx
 
 NODES = [f"pg{i}" for i in range(1, 6)]
 PG_BASE = int(os.environ.get("SCENARIO_PG_PORT_BASE", "5550"))
-REST_BASE = int(os.environ.get("SCENARIO_REST_PORT_BASE", "8020"))
+# The compose file publishes Patroni on "<prefix>1" to "<prefix>5" and reads the same variable.
+REST_BASE = int(
+    os.environ.get(
+        "SCENARIO_REST_PORT_BASE", os.environ.get("LEDGER_REST_PORT_PREFIX", "802") + "0"
+    )
+)
 NODE_CMD = os.environ.get("SCENARIO_NODE_CMD", "docker {action} ledger-{node}")
 PARTITION_CMD = os.environ.get(
     "SCENARIO_PARTITION_CMD", "docker network {action} payments_default ledger-{node}"
