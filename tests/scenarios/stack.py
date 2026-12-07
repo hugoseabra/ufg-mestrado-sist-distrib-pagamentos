@@ -1,6 +1,8 @@
 """Connection settings and handles of the container level."""
 
+import json
 import os
+import subprocess
 from dataclasses import dataclass
 
 import httpx
@@ -23,3 +25,72 @@ class Stack:
     gateway: httpx.AsyncClient
     bank: httpx.AsyncClient
     ledger_dsn: str
+
+
+COMPOSE_FILE = os.environ.get("SCENARIO_COMPOSE_FILE", "infra/compose/docker-compose.yml")
+PAYMENTS_REPLICAS = int(os.environ.get("SCENARIO_PAYMENTS_REPLICAS", "2"))
+# For runs without Docker (processes on the host): comma-separated payments URLs.
+PAYMENTS_URLS = [u for u in os.environ.get("SCENARIO_PAYMENTS_URLS", "").split(",") if u]
+
+_IN_CONTAINER = """
+import json, sys, urllib.request
+method, path, body = sys.argv[1], sys.argv[2], sys.argv[3]
+req = urllib.request.Request("http://localhost:8000" + path, method=method,
+    data=body.encode() if body else None, headers={"content-type": "application/json"})
+try:
+    with urllib.request.urlopen(req, timeout=30) as r:
+        print(r.status); print(r.read().decode())
+except urllib.error.HTTPError as e:
+    print(e.code); print(e.read().decode())
+"""
+
+
+def payments_control(
+    method: str, path: str, body: dict | None = None, replicas: list[int] | None = None
+) -> list[tuple[int, str]]:
+    """Call an internal route on payments replicas (they have no port on the host).
+
+    Returns ``(status, body)`` per replica. Uses ``docker compose exec`` unless
+    ``SCENARIO_PAYMENTS_URLS`` points straight at the processes.
+    """
+    payload = json.dumps(body) if body is not None else ""
+    if PAYMENTS_URLS:
+        urls = [PAYMENTS_URLS[i - 1] for i in (replicas or range(1, len(PAYMENTS_URLS) + 1))]
+        out = []
+        for url in urls:
+            response = httpx.request(
+                method,
+                url + path,
+                content=payload or None,
+                timeout=30,
+                headers={"content-type": "application/json"},
+            )
+            out.append((response.status_code, response.text))
+        return out
+    out = []
+    for index in replicas or range(1, PAYMENTS_REPLICAS + 1):
+        done = subprocess.run(
+            [
+                "docker",
+                "compose",
+                "-f",
+                COMPOSE_FILE,
+                "exec",
+                "-T",
+                "--index",
+                str(index),
+                "payments",
+                "python",
+                "-c",
+                _IN_CONTAINER,
+                method,
+                path,
+                payload,
+            ],
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+        status, _, text = done.stdout.partition("\n")
+        out.append((int(status), text))
+    return out

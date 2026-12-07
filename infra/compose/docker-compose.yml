@@ -40,6 +40,7 @@ services:
     build: { context: ../.., dockerfile: Dockerfile, args: { SERVICE: ext_sim } }
     environment:
       BANK_DB: /data/bank.db
+      FAULTS_ENABLED: "1"
     volumes: ["bank-data:/data"]
     ports: ["8090:8000"]
 
@@ -50,6 +51,11 @@ services:
     environment:
       LEDGER_URL: http://ledger:8000
       BANK_URL: http://ext-sim:8000
+      BANK_TIMEOUT_S: "1"
+      # Simulation profile only: tests arm breakpoints; a crash exits the process
+      # and the restart policy brings the replica back.
+      FAULTS_ENABLED: "1"
+      FAULTS_EXIT: "1"
     depends_on:
       ledger: { condition: service_healthy }
       ext-sim: { condition: service_healthy }
@@ -60,6 +66,7 @@ services:
     environment:
       PAYMENTS_URL: http://payments:8000
       API_KEYS: test-merchant-key
+      FAULTS_ENABLED: "1"
     ports: ["8080:8000"]
     depends_on:
       payments: { condition: service_healthy }

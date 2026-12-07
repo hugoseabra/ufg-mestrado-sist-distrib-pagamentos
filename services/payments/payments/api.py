@@ -43,6 +43,12 @@ def create_app(
             orchestrator.breakpoints.arm(request)
             return Response(status_code=204)
 
+        @app.delete("/internal/faults", status_code=204)
+        async def disarm() -> Response:
+            """Test control: disarm every breakpoint of this replica."""
+            orchestrator.breakpoints.clear()
+            return Response(status_code=204)
+
     if resolver is not None:
 
         @app.post("/internal/resolver/run")

@@ -54,15 +54,19 @@ def create_app(
         key = request.headers.get(IDEMPOTENCY_HEADER)
         if request.method == "POST" and not key:
             return JSONResponse({"detail": "Idempotency-Key header is required"}, status_code=400)
-        upstream = await payments.request(
-            request.method,
-            f"/payments/{path}" if path else "/payments",
-            content=await request.body(),
-            headers={
-                "content-type": "application/json",
-                **({IDEMPOTENCY_HEADER: key} if key else {}),
-            },
-        )
+        try:
+            upstream = await payments.request(
+                request.method,
+                f"/payments/{path}" if path else "/payments",
+                content=await request.body(),
+                headers={
+                    "content-type": "application/json",
+                    **({IDEMPOTENCY_HEADER: key} if key else {}),
+                },
+            )
+        except httpx.TransportError as error:
+            # The replica died or never answered: the client must resend with the same key.
+            return JSONResponse({"detail": f"payments unreachable: {error!r}"}, status_code=502)
         try:
             breakpoints.hit(DROP_REPLY, exit_process=False)
         except SimulatedCrash:

@@ -8,7 +8,7 @@ O código é todo em inglês. A documentação é em português.
 
 ## Situação atual
 
-Fase 1 (esqueleto e caminho feliz) concluída no código. Os níveis com contêineres rodam na sua máquina.
+Fases 1 (esqueleto e caminho feliz) e 2 (idempotência e falhas de comunicação) concluídas no código. Os níveis com contêineres rodam na sua máquina.
 
 | Parte | Situação |
 |---|---|
@@ -17,7 +17,8 @@ Fase 1 (esqueleto e caminho feliz) concluída no código. Os níveis com contêi
 | Livro-razão em PostgreSQL (lançamentos imutáveis, soma zero conferida pelo banco) | Pronto, com testes (`make pg-up test-postgres`) |
 | Estrutura em contêineres (`docker compose`) e viagem em contêineres | Pronto (`make up test-scenarios`) |
 | Ensaio isolado: 5 PostgreSQL com Patroni, quórum 3 de 5 | Pronto (`make rehearsal`) |
-| Idempotência, retenção com validade, fila, réplicas no livro-razão, regiões | Fases 2 a 8 |
+| Idempotência por chave, `UNKNOWN`, resolvedor de pendências, pontos de parada | Pronto (Zoom 1, Fig. 8.21, falhas 2 e 3) |
+| Retenção com validade, fila, réplicas no livro-razão, regiões | Fases 3 a 8 |
 
 Enquanto a caixa de saída e o Kafka não existem (Fase 4), a captura é síncrona.
 
@@ -41,6 +42,10 @@ make lint      # confere formatação, estilo e docstrings
 | `test_ride_authorize_and_capture` | 6, a viagem | Autoriza 40 com a chave K1: saldo 100, livre 60. Captura 40 com a chave K2: saldo 60. O livro-razão recebe um débito e um crédito de 40, em sequência |
 | `test_authorization_is_declined_when_funds_are_insufficient` | 6 | O banco recusa a reserva; o pagamento termina em `DECLINED` e nada é lançado |
 | `test_gateway_refuses_money_movement_without_idempotency_key` | 7, a chave | Pedido que move dinheiro sem chave não passa do gateway |
+| `test_lost_reply_does_not_debit_twice` | Zoom 1 | A resposta da captura se perde no gateway; o cliente reenvia com K2 e recebe o resultado guardado; um débito só |
+| `test_fig_8_21_no_strategy_is_always_right` | Fig. 8.21 | O modelo reproduz a tabela do livro; sem chave nenhuma estratégia acerta sempre, com chave "sempre reenviar" acerta todos os casos |
+| `test_crash_after_bank_approval_is_settled_by_resolver` | Falha 2 | `payments` cai depois de o banco aprovar; o pagamento fica `PENDING` e o resolvedor conclui pela chave, com a mesma retenção |
+| `test_bank_timeout_goes_unknown_then_retry_settles` | Falha 3 | O banco reserva mas responde tarde: `UNKNOWN`; repetir com a mesma chave conclui sem segunda retenção |
 | `test_gateway_refuses_unknown_api_key` | 5, a arquitetura | Chave de lojista desconhecida não chega ao serviço de pagamento |
 | `tests/unit/test_payment_state_machine.py` | 3, *liveness* e *safety* | Só transições válidas; `PENDING` e `UNKNOWN` não são estados finais |
 | `tests/unit/test_double_entry.py` | 5, o livro-razão na arquitetura | Transação desbalanceada é recusada inteira; os lançamentos recebem `seq` crescente |
