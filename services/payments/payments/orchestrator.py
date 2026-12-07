@@ -8,7 +8,11 @@ with the payment, and the bank is called with it, so repeating any request
 with its key never reserves or debits twice.
 """
 
+import asyncio
 import hashlib
+import time
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 
 import httpx
 
@@ -22,11 +26,13 @@ from paycore.contracts import (
 )
 from paycore.errors import InvalidTransitionError, ProviderDeclinedError
 from paycore.faults import Breakpoints
+from paycore.locks import LockPort
 from paycore.ports import LedgerPort, ProviderPort
 from paycore.states import PaymentState, assert_transition
 from payments.fraud import HttpFraud
 
 CLEARING_ACCOUNT = "clearing:bank"
+PAYOUT_ACCOUNT = "payouts:bank"
 AFTER_BANK_AUTHORIZE = "payments.after_bank_authorize"
 
 
@@ -50,11 +56,17 @@ class PaymentOrchestrator:
         provider: ProviderPort,
         breakpoints: Breakpoints | None = None,
         fraud: HttpFraud | None = None,
+        locks: LockPort | None = None,
+        lock_ttl_s: float = 5.0,
     ) -> None:
-        """Receive the ports the orchestrator depends on; ``fraud`` is optional."""
+        """Receive the ports the orchestrator depends on; ``fraud`` and ``locks`` are optional."""
         self._ledger = ledger
         self._provider = provider
         self._fraud = fraud
+        self._locks = locks
+        self._lock_ttl_s = lock_ttl_s
+        self.clock_skew_s = 0.0
+        self.paused_after_lock_s = 0.0
         self.last_fraud_reason: str | None = None
         self.breakpoints = breakpoints or Breakpoints()
 
@@ -176,6 +188,21 @@ class PaymentOrchestrator:
                 payment_id, PaymentState.CAPTURED, idempotency_key, request_hash=digest
             )
         assert_transition(payment.state, PaymentState.CAPTURED)
+        async with self.locked(f"merchant:{payment.merchant_id}") as fences:
+            return await self._capture_locked(
+                payment, amount_cents, idempotency_key, digest, fences
+            )
+
+    async def _capture_locked(
+        self,
+        payment: PaymentView,
+        amount_cents: int,
+        idempotency_key: str,
+        digest: str,
+        fences: dict[str, int] | None,
+    ) -> PaymentView:
+        """The capture itself, with the merchant's lock held."""
+        payment_id = payment.payment_id
         result = await self._provider.capture(
             idempotency_key, payment.provider_reference or "", amount_cents
         )
@@ -201,6 +228,8 @@ class PaymentOrchestrator:
             postings=postings,
             request_hash=digest,
             amount_cents=amount_cents,
+            fences=fences,
+            client_time=self.client_time(),
         )
 
     async def release(self, payment_id: str, idempotency_key: str) -> PaymentView:
@@ -237,6 +266,19 @@ class PaymentOrchestrator:
             raise InvalidTransitionError(
                 f"refund {amount_cents} is above the captured {payment.captured_cents}"
             )
+        async with self.locked(f"merchant:{payment.merchant_id}") as fences:
+            return await self._refund_locked(payment, amount_cents, idempotency_key, digest, fences)
+
+    async def _refund_locked(
+        self,
+        payment: PaymentView,
+        amount_cents: int,
+        idempotency_key: str,
+        digest: str,
+        fences: dict[str, int] | None,
+    ) -> PaymentView:
+        """The refund itself, with the merchant's lock held."""
+        payment_id = payment.payment_id
         result = await self._provider.refund(
             idempotency_key, payment.provider_reference or "", amount_cents
         )
@@ -259,6 +301,8 @@ class PaymentOrchestrator:
             postings=postings,
             request_hash=digest,
             amount_cents=amount_cents,
+            fences=fences,
+            client_time=self.client_time(),
         )
 
     async def mark_expired(self, payment_id: str) -> PaymentView:
@@ -276,6 +320,58 @@ class PaymentOrchestrator:
         if status == "EXPIRED":
             return await self.mark_expired(payment.payment_id)
         return payment
+
+    @asynccontextmanager
+    async def locked(self, *accounts: str) -> AsyncIterator[dict[str, int] | None]:
+        """Hold the lock of every account, in a fixed order; yield their fencing tokens (D8).
+
+        Every posting locks the accounts of the merchants it touches, so one
+        merchant has one posting at a time. Clearing accounts are not locked:
+        they belong to the platform and would serialize every payment.
+        """
+        if self._locks is None:
+            yield None
+            return
+        leases = []
+        try:
+            for account in sorted(set(accounts)):
+                leases.append(await self._locks.acquire(account, ttl_s=self._lock_ttl_s))
+            if self.paused_after_lock_s:
+                # Test control: the holder freezes (GC pause, VM stall) while holding.
+                await asyncio.sleep(self.paused_after_lock_s)
+            yield {lease.resource: lease.token for lease in leases}
+        finally:
+            for lease in leases:
+                await self._locks.release(lease)
+
+    def client_time(self) -> float:
+        """This replica's idea of now, stored with entries as information only (D7, D16)."""
+        return time.time() + self.clock_skew_s
+
+    async def payout(self, merchant_id: str, amount_cents: int, idempotency_key: str) -> str:
+        """Transfer part of a merchant's balance to its bank account, once per key (RF7).
+
+        Under the merchant's lock the ledger checks the balance and posts:
+        two payouts racing for the same money cannot both pass.
+
+        Raises:
+            InsufficientFundsError: the merchant's balance does not cover it.
+        """
+        account = f"merchant:{merchant_id}"
+        postings = [
+            Posting(account_id=account, direction=Direction.DEBIT, amount_cents=amount_cents),
+            Posting(
+                account_id=PAYOUT_ACCOUNT, direction=Direction.CREDIT, amount_cents=amount_cents
+            ),
+        ]
+        async with self.locked(account) as fences:
+            return await self._ledger.post_transfer(
+                idempotency_key,
+                f"payout:{idempotency_key}",
+                postings,
+                fences=fences,
+                funded_account=account,
+            )
 
     async def get(self, payment_id: str) -> PaymentView:
         """Return the current state of a payment."""

@@ -4,20 +4,42 @@ import os
 from typing import Annotated
 
 from fastapi import FastAPI, Header, HTTPException, Response
+from pydantic import BaseModel
 
-from paycore.contracts import AuthorizeRequest, CaptureRequest, PaymentView, RefundRequest
+from paycore.contracts import (
+    AuthorizeRequest,
+    CaptureRequest,
+    PaymentView,
+    PayoutRequest,
+    RefundRequest,
+)
 from paycore.errors import (
     IdempotencyConflictError,
+    InsufficientFundsError,
     InvalidTransitionError,
     NotFoundError,
     ProviderDeclinedError,
+    StaleLockError,
 )
 from paycore.faults import ArmRequest
+from paycore.locks import LockTimeoutError
 from paycore.states import PaymentState
 from payments.orchestrator import PaymentOrchestrator
 from payments.resolver import PendingResolver
 
 IdempotencyKey = Annotated[str, Header(alias="Idempotency-Key")]
+
+
+class ClockSkew(BaseModel):
+    """Test control: how far ahead this replica's clock runs."""
+
+    skew_s: float
+
+
+class Pause(BaseModel):
+    """Test control: freeze for ``seconds`` right after taking a lock."""
+
+    seconds: float
 
 
 def create_app(
@@ -41,6 +63,18 @@ def create_app(
         async def arm(request: ArmRequest) -> Response:
             """Test control: arm a breakpoint of this replica."""
             orchestrator.breakpoints.arm(request)
+            return Response(status_code=204)
+
+        @app.post("/internal/clock", status_code=204)
+        async def skew_clock(request: ClockSkew) -> Response:
+            """Test control: run this replica's clock ahead (D7, D16)."""
+            orchestrator.clock_skew_s = request.skew_s
+            return Response(status_code=204)
+
+        @app.post("/internal/pause-after-lock", status_code=204)
+        async def pause_after_lock(request: Pause) -> Response:
+            """Test control: freeze while holding a lock, as a stalled process would."""
+            orchestrator.paused_after_lock_s = request.seconds
             return Response(status_code=204)
 
         @app.delete("/internal/faults", status_code=204)
@@ -83,8 +117,10 @@ def create_app(
             return await orchestrator.capture(payment_id, request.amount_cents, idempotency_key)
         except NotFoundError as error:
             raise HTTPException(status_code=404, detail=str(error)) from error
-        except (InvalidTransitionError, IdempotencyConflictError) as error:
+        except (InvalidTransitionError, IdempotencyConflictError, StaleLockError) as error:
             raise HTTPException(status_code=409, detail=str(error)) from error
+        except LockTimeoutError as error:
+            raise HTTPException(status_code=503, detail="account busy, try again") from error
         except ProviderDeclinedError as error:
             raise HTTPException(status_code=422, detail=str(error)) from error
 
@@ -95,8 +131,10 @@ def create_app(
             return await orchestrator.release(payment_id, idempotency_key)
         except NotFoundError as error:
             raise HTTPException(status_code=404, detail=str(error)) from error
-        except (InvalidTransitionError, IdempotencyConflictError) as error:
+        except (InvalidTransitionError, IdempotencyConflictError, StaleLockError) as error:
             raise HTTPException(status_code=409, detail=str(error)) from error
+        except LockTimeoutError as error:
+            raise HTTPException(status_code=503, detail="account busy, try again") from error
         except ProviderDeclinedError as error:
             raise HTTPException(status_code=422, detail=str(error)) from error
 
@@ -109,10 +147,27 @@ def create_app(
             return await orchestrator.refund(payment_id, request.amount_cents, idempotency_key)
         except NotFoundError as error:
             raise HTTPException(status_code=404, detail=str(error)) from error
-        except (InvalidTransitionError, IdempotencyConflictError) as error:
+        except (InvalidTransitionError, IdempotencyConflictError, StaleLockError) as error:
             raise HTTPException(status_code=409, detail=str(error)) from error
+        except LockTimeoutError as error:
+            raise HTTPException(status_code=503, detail="account busy, try again") from error
         except ProviderDeclinedError as error:
             raise HTTPException(status_code=422, detail=str(error)) from error
+
+    @app.post("/payouts", status_code=201)
+    async def payout(request: PayoutRequest, idempotency_key: IdempotencyKey) -> dict[str, str]:
+        """Transfer part of a merchant's balance, once per key."""
+        try:
+            transaction_id = await orchestrator.payout(
+                request.merchant_id, request.amount_cents, idempotency_key
+            )
+        except (InsufficientFundsError, StaleLockError, IdempotencyConflictError) as error:
+            raise HTTPException(
+                status_code=409, detail=f"{type(error).__name__}: {error}"
+            ) from error
+        except LockTimeoutError as error:
+            raise HTTPException(status_code=503, detail="account busy, try again") from error
+        return {"transaction_id": transaction_id}
 
     @app.get("/payments/{payment_id}")
     async def get_payment(payment_id: str) -> PaymentView:

@@ -45,6 +45,7 @@ def create_app(
         """Answer the container healthcheck."""
         return {"status": "ok"}
 
+    @app.api_route("/payouts", methods=["POST"])
     @app.api_route("/payments", methods=["POST"])
     @app.api_route("/payments/{path:path}", methods=["GET", "POST"])
     async def forward(request: Request, path: str = "") -> Response:
@@ -57,7 +58,7 @@ def create_app(
         try:
             upstream = await payments.request(
                 request.method,
-                f"/payments/{path}" if path else "/payments",
+                request.url.path,
                 content=await request.body(),
                 headers={
                     "content-type": "application/json",

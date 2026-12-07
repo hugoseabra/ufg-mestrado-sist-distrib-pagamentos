@@ -33,6 +33,7 @@ class Entry(Posting):
 
     seq: int
     transaction_id: str
+    client_time: float | None = None
 
 
 class AuthorizeRequest(BaseModel):
@@ -56,6 +57,13 @@ class RefundRequest(BaseModel):
     amount_cents: PositiveInt
 
 
+class PayoutRequest(BaseModel):
+    """Merchant payout: part of its balance to its bank account (RF7)."""
+
+    merchant_id: str
+    amount_cents: PositiveInt
+
+
 class NewPayment(AuthorizeRequest):
     """Payment record the ledger writes as PENDING before the bank is called."""
 
@@ -74,6 +82,21 @@ class TransitionRequest(BaseModel):
     request_hash: str | None = None
     amount_cents: int | None = None
     hold_expires_at: float | None = None
+    fences: dict[str, int] | None = None
+    client_time: float | None = None
+
+
+class TransferRequest(BaseModel):
+    """A ledger transaction that is not a payment's state change (a payout, D9).
+
+    ``funded_account`` must hold at least what the transaction debits from it.
+    """
+
+    idempotency_key: str
+    transaction_id: str
+    postings: list[Posting]
+    fences: dict[str, int] | None = None
+    funded_account: str | None = None
 
 
 class PaymentView(BaseModel):

@@ -50,6 +50,7 @@ markers = [
     "postgres: needs a PostgreSQL reachable at LEDGER_DSN",
     "scenario: needs the docker compose stack",
     "rehearsal: needs the Patroni rehearsal stack",
+    "etcd: needs an etcd reachable at ETCD_ENDPOINTS",
 ]
 
 [tool.ruff]

@@ -17,7 +17,13 @@ from paycore.contracts import (
     StuckPayment,
     operation_of,
 )
-from paycore.errors import IdempotencyConflictError, NotFoundError, UnbalancedTransactionError
+from paycore.errors import (
+    IdempotencyConflictError,
+    InsufficientFundsError,
+    NotFoundError,
+    StaleLockError,
+    UnbalancedTransactionError,
+)
 from paycore.events import PaymentEvent
 from paycore.states import PaymentState, assert_transition
 
@@ -42,9 +48,13 @@ class InMemoryLedgerStore:
         self._authorize_key: dict[str, str] = {}
         self._updated_at: dict[str, float] = {}
         self._outbox: list[PaymentEvent] = []
+        self._fences: dict[str, int] = {}
+        self._transfers: dict[str, str] = {}
         self._published: set[int] = set()
 
-    def post_transaction(self, transaction_id: str, postings: list[Posting]) -> list[Entry]:
+    def post_transaction(
+        self, transaction_id: str, postings: list[Posting], client_time: float | None = None
+    ) -> list[Entry]:
         """Append one balanced transaction and return the entries written.
 
         Raises:
@@ -53,7 +63,12 @@ class InMemoryLedgerStore:
         _check_balanced(postings)
         first_seq = len(self._entries) + 1
         written = [
-            Entry(seq=first_seq + offset, transaction_id=transaction_id, **posting.model_dump())
+            Entry(
+                seq=first_seq + offset,
+                transaction_id=transaction_id,
+                client_time=client_time,
+                **posting.model_dump(),
+            )
             for offset, posting in enumerate(postings)
         ]
         self._entries.extend(written)
@@ -103,6 +118,8 @@ class InMemoryLedgerStore:
         request_hash: str | None = None,
         amount_cents: int | None = None,
         hold_expires_at: float | None = None,
+        fences: dict[str, int] | None = None,
+        client_time: float | None = None,
     ) -> PaymentView:
         """Move a payment to ``target`` and append its entries as one unit.
 
@@ -124,8 +141,9 @@ class InMemoryLedgerStore:
                 return current
         assert_transition(current.state, target)
         _check_balanced(postings)
+        self._check_fences(fences)
         if postings:
-            self.post_transaction(f"{payment_id}:{operation}", postings)
+            self.post_transaction(f"{payment_id}:{operation}", postings, client_time)
         if record is None:
             self._keys[idempotency_key] = _KeyRecord(payment_id, operation, request_hash)
         updated = current.model_copy(
@@ -142,9 +160,55 @@ class InMemoryLedgerStore:
         self._outbox.append(event.model_copy(update={"seq": len(self._outbox) + 1}))
         return updated
 
+    def _check_fences(self, fences: dict[str, int] | None) -> None:
+        """Refuse a token older than one already seen for the account; then remember it (D8)."""
+        for account, token in (fences or {}).items():
+            if token < self._fences.get(account, 0):
+                raise StaleLockError(f"{account}: token {token} < {self._fences[account]}")
+        for account, token in (fences or {}).items():
+            self._fences[account] = token
+
+    async def post_transfer(
+        self,
+        idempotency_key: str,
+        transaction_id: str,
+        postings: list[Posting],
+        fences: dict[str, int] | None = None,
+        funded_account: str | None = None,
+    ) -> str:
+        """Post a transaction outside any payment, once per key; return its id."""
+        if idempotency_key in self._transfers:
+            return self._transfers[idempotency_key]
+        if idempotency_key in self._keys:
+            raise IdempotencyConflictError(f"key {idempotency_key} already used")
+        _check_balanced(postings)
+        if funded_account is not None:
+            debit = sum(
+                p.amount_cents
+                for p in postings
+                if p.account_id == funded_account and p.direction is Direction.DEBIT
+            )
+            if await self.balance(funded_account) < debit:
+                raise InsufficientFundsError(funded_account)
+        self._check_fences(fences)
+        self.post_transaction(transaction_id, postings)
+        self._transfers[idempotency_key] = transaction_id
+        return transaction_id
+
+    async def balance(self, account_id: str) -> int:
+        """Credits minus debits of one account."""
+        return sum(
+            e.amount_cents if e.direction is Direction.CREDIT else -e.amount_cents
+            for e in self._entries
+            if e.account_id == account_id
+        )
+
     async def transactions_by_key(self) -> dict[str, str]:
         """Return the transaction each idempotency key stands for."""
-        return {key: f"{r.payment_id}:{r.operation}" for key, r in self._keys.items()}
+        return {
+            **{key: f"{r.payment_id}:{r.operation}" for key, r in self._keys.items()},
+            **self._transfers,
+        }
 
     async def payments(self) -> list[PaymentView]:
         """Return every payment."""

@@ -11,12 +11,15 @@ from paycore.contracts import (
     Posting,
     ProviderResult,
     StuckPayment,
+    TransferRequest,
     TransitionRequest,
 )
 from paycore.errors import (
     IdempotencyConflictError,
+    InsufficientFundsError,
     InvalidTransitionError,
     NotFoundError,
+    StaleLockError,
     UnbalancedTransactionError,
 )
 from paycore.states import PaymentState
@@ -25,6 +28,8 @@ _CONFLICTS = {
     "idempotency_conflict": IdempotencyConflictError,
     "invalid_transition": InvalidTransitionError,
     "unbalanced_transaction": UnbalancedTransactionError,
+    "stale_lock": StaleLockError,
+    "insufficient_funds": InsufficientFundsError,
 }
 
 
@@ -68,6 +73,8 @@ class HttpLedger:
         request_hash: str | None = None,
         amount_cents: int | None = None,
         hold_expires_at: float | None = None,
+        fences: dict[str, int] | None = None,
+        client_time: float | None = None,
     ) -> PaymentView:
         """Move a payment to ``target`` and append its entries as one unit."""
         request = TransitionRequest(
@@ -78,12 +85,40 @@ class HttpLedger:
             request_hash=request_hash,
             amount_cents=amount_cents,
             hold_expires_at=hold_expires_at,
+            fences=fences,
+            client_time=client_time,
         )
         response = await self._client.post(
             f"/payments/{payment_id}/transitions", json=request.model_dump()
         )
         _raise_domain_error(response)
         return PaymentView.model_validate(response.json())
+
+    async def post_transfer(
+        self,
+        idempotency_key: str,
+        transaction_id: str,
+        postings: list[Posting],
+        fences: dict[str, int] | None = None,
+        funded_account: str | None = None,
+    ) -> str:
+        """Post a transaction outside any payment, once per key; return its id."""
+        request = TransferRequest(
+            idempotency_key=idempotency_key,
+            transaction_id=transaction_id,
+            postings=postings,
+            fences=fences,
+            funded_account=funded_account,
+        )
+        response = await self._client.post("/transfers", json=request.model_dump())
+        _raise_domain_error(response)
+        return response.json()["transaction_id"]
+
+    async def balance(self, account_id: str) -> int:
+        """Credits minus debits of one account."""
+        response = await self._client.get(f"/accounts/{account_id}/balance")
+        _raise_domain_error(response)
+        return response.json()["balance_cents"]
 
     async def stuck(self, older_than_s: float) -> list[StuckPayment]:
         """Return PENDING and UNKNOWN payments untouched for more than ``older_than_s``."""

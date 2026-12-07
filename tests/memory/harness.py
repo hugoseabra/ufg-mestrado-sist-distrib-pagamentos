@@ -25,6 +25,7 @@ from paycore.consumer import IdempotentConsumer
 from paycore.counters import InMemoryCounters
 from paycore.events import TOPIC_PAYMENTS, TOPIC_RETRY
 from paycore.faults import Breakpoints
+from paycore.locks import InMemoryLocks
 from payments.adapters import HttpBankProvider, HttpLedger
 from payments.api import create_app as create_payments_app
 from payments.fraud import HttpFraud
@@ -59,6 +60,7 @@ class Platform:
     consumers: dict[str, IdempotentConsumer]
     projector: Projector
     antifraud: httpx.AsyncClient
+    locks: InMemoryLocks
 
     async def drain(self) -> None:
         """Publish the outbox and let every consumer catch up (retries included)."""
@@ -99,8 +101,10 @@ def build_platform(stack: AsyncExitStack) -> Platform:
         "antifraud",
     )
 
+    locks = InMemoryLocks()
     payments_breakpoints = Breakpoints(exit_process=False)
     orchestrator = PaymentOrchestrator(
+        locks=locks,
         ledger=HttpLedger(ledger),
         provider=HttpBankProvider(ext_sim, timeout_s=BANK_TIMEOUT_S),
         breakpoints=payments_breakpoints,
@@ -158,4 +162,5 @@ def build_platform(stack: AsyncExitStack) -> Platform:
         consumers=consumers,
         projector=projector,
         antifraud=antifraud,
+        locks=locks,
     )

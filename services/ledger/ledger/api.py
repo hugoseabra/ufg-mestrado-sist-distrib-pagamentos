@@ -4,11 +4,19 @@ from fastapi import FastAPI, HTTPException
 from pydantic import BaseModel
 
 from ledger.ports import LedgerStore
-from paycore.contracts import NewPayment, PaymentView, StuckPayment, TransitionRequest
+from paycore.contracts import (
+    NewPayment,
+    PaymentView,
+    StuckPayment,
+    TransferRequest,
+    TransitionRequest,
+)
 from paycore.errors import (
     IdempotencyConflictError,
+    InsufficientFundsError,
     InvalidTransitionError,
     NotFoundError,
+    StaleLockError,
     UnbalancedTransactionError,
 )
 from paycore.events import PaymentEvent
@@ -18,6 +26,8 @@ def _conflict(error: Exception) -> HTTPException:
     """409 whose detail tells the caller which rule refused the request."""
     code = {
         IdempotencyConflictError: "idempotency_conflict",
+        StaleLockError: "stale_lock",
+        InsufficientFundsError: "insufficient_funds",
         InvalidTransitionError: "invalid_transition",
         UnbalancedTransactionError: "unbalanced_transaction",
     }[type(error)]
@@ -93,6 +103,8 @@ def create_app(store: LedgerStore) -> FastAPI:
                 request.request_hash,
                 request.amount_cents,
                 request.hold_expires_at,
+                request.fences,
+                request.client_time,
             )
         except NotFoundError as error:
             raise HTTPException(status_code=404, detail=str(error)) from error
@@ -100,7 +112,33 @@ def create_app(store: LedgerStore) -> FastAPI:
             IdempotencyConflictError,
             InvalidTransitionError,
             UnbalancedTransactionError,
+            StaleLockError,
         ) as error:
             raise _conflict(error) from error
+
+    @app.post("/transfers")
+    async def post_transfer(request: TransferRequest) -> dict[str, str]:
+        """Post a transaction outside any payment (a payout), once per key."""
+        try:
+            transaction_id = await store.post_transfer(
+                request.idempotency_key,
+                request.transaction_id,
+                request.postings,
+                request.fences,
+                request.funded_account,
+            )
+        except (
+            IdempotencyConflictError,
+            UnbalancedTransactionError,
+            StaleLockError,
+            InsufficientFundsError,
+        ) as error:
+            raise _conflict(error) from error
+        return {"transaction_id": transaction_id}
+
+    @app.get("/accounts/{account_id}/balance")
+    async def balance(account_id: str) -> dict[str, int]:
+        """Credits minus debits of one account."""
+        return {"balance_cents": await store.balance(account_id)}
 
     return app

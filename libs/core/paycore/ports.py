@@ -31,6 +31,8 @@ class LedgerPort(Protocol):
         request_hash: str | None = None,
         amount_cents: int | None = None,
         hold_expires_at: float | None = None,
+        fences: dict[str, int] | None = None,
+        client_time: float | None = None,
     ) -> PaymentView:
         """Move a payment to ``target`` and append its entries as one unit."""
         ...
@@ -41,6 +43,21 @@ class LedgerPort(Protocol):
 
     async def authorized(self, older_than_s: float) -> list[PaymentView]:
         """Return AUTHORIZED payments untouched for more than ``older_than_s``."""
+        ...
+
+    async def post_transfer(
+        self,
+        idempotency_key: str,
+        transaction_id: str,
+        postings: list[Posting],
+        fences: dict[str, int] | None = None,
+        funded_account: str | None = None,
+    ) -> str:
+        """Post a transaction outside any payment, once per key; return its id."""
+        ...
+
+    async def balance(self, account_id: str) -> int:
+        """Credits minus debits of one account, read from the primary."""
         ...
 
 

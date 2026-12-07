@@ -15,8 +15,10 @@ from ledger.memory_or_pg import open_store
 from paycore.contracts import Direction, NewPayment, Posting
 from paycore.errors import (
     IdempotencyConflictError,
+    InsufficientFundsError,
     InvalidTransitionError,
     NotFoundError,
+    StaleLockError,
     UnbalancedTransactionError,
 )
 from paycore.states import PaymentState
@@ -353,3 +355,46 @@ async def test_outbox_written_with_each_change(store):
 
     await store.mark_published([mine[0].seq])
     assert pid not in {e.payment_id for e in await store.pending_events(1000)}
+
+
+async def test_stale_lock_token_is_refused(store):
+    """A posting with a token older than the account's last one is refused (D8)."""
+    merchant = f"merchant:{uuid.uuid4().hex}"
+    pay_in = [
+        Posting(account_id="clearing:bank", direction=Direction.DEBIT, amount_cents=4_000),
+        Posting(account_id=merchant, direction=Direction.CREDIT, amount_cents=4_000),
+    ]
+    await store.post_transfer(f"T1-{merchant}", f"t1-{merchant}", pay_in, fences={merchant: 10})
+
+    with pytest.raises(StaleLockError):
+        await store.post_transfer(f"T2-{merchant}", f"t2-{merchant}", pay_in, fences={merchant: 9})
+
+    assert await store.balance(merchant) == 4_000
+
+
+async def test_transfer_is_idempotent_and_checks_funds(store):
+    """A payout debits a funded account once per key; never below zero."""
+    merchant = f"merchant:{uuid.uuid4().hex}"
+    pay_in = [
+        Posting(account_id="clearing:bank", direction=Direction.DEBIT, amount_cents=4_000),
+        Posting(account_id=merchant, direction=Direction.CREDIT, amount_cents=4_000),
+    ]
+    payout = [
+        Posting(account_id=merchant, direction=Direction.DEBIT, amount_cents=4_000),
+        Posting(account_id="payouts:bank", direction=Direction.CREDIT, amount_cents=4_000),
+    ]
+    await store.post_transfer(f"IN-{merchant}", f"in-{merchant}", pay_in)
+
+    first = await store.post_transfer(
+        f"P1-{merchant}", f"p1-{merchant}", payout, funded_account=merchant
+    )
+    again = await store.post_transfer(
+        f"P1-{merchant}", f"p1-{merchant}", payout, funded_account=merchant
+    )
+    with pytest.raises(InsufficientFundsError):
+        await store.post_transfer(
+            f"P2-{merchant}", f"p2-{merchant}", payout, funded_account=merchant
+        )
+
+    assert first == again
+    assert await store.balance(merchant) == 0

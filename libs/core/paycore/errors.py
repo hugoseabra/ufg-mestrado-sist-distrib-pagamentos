@@ -21,5 +21,13 @@ class ProviderDeclinedError(PaymentError):
     """The external provider answered and refused the operation."""
 
 
+class StaleLockError(PaymentError):
+    """A posting carries a lock token older than one the account already saw (D8)."""
+
+
+class InsufficientFundsError(PaymentError):
+    """The account would go below zero."""
+
+
 class IdempotencyConflictError(PaymentError):
     """A key already used for a different request or a different operation (D4)."""

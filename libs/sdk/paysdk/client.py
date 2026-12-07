@@ -102,6 +102,16 @@ class PaymentsClient:
         response.raise_for_status()
         return PaymentView.model_validate(response.json())
 
+    async def payout(self, merchant_id: str, amount_cents: int, key: str | None = None) -> str:
+        """Ask the platform to transfer part of a merchant's balance; returns the transaction."""
+        response = await self._send(
+            "/payouts",
+            key or self.new_key(),
+            {"merchant_id": merchant_id, "amount_cents": amount_cents},
+        )
+        response.raise_for_status()
+        return response.json()["transaction_id"]
+
     def _headers(self, key: str | None) -> dict[str, str]:
         """Build the headers of a request that moves money."""
         return {API_KEY_HEADER: self._api_key, IDEMPOTENCY_HEADER: key or self.new_key()}

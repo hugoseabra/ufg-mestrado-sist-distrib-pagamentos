@@ -20,11 +20,17 @@ from paycore.contracts import (
     StuckPayment,
     operation_of,
 )
-from paycore.errors import IdempotencyConflictError, NotFoundError, UnbalancedTransactionError
+from paycore.errors import (
+    IdempotencyConflictError,
+    InsufficientFundsError,
+    NotFoundError,
+    StaleLockError,
+    UnbalancedTransactionError,
+)
 from paycore.events import PaymentEvent
 from paycore.states import PaymentState, assert_transition
 
-_MIGRATIONS = ["001_init.sql", "002_idempotency.sql", "003_holds.sql"]
+_MIGRATIONS = ["001_init.sql", "002_idempotency.sql", "003_holds.sql", "004_fences.sql"]
 
 
 def _view(row: asyncpg.Record) -> PaymentView:
@@ -144,16 +150,15 @@ class PostgresLedgerStore:
         request_hash: str | None = None,
         amount_cents: int | None = None,
         hold_expires_at: float | None = None,
+        fences: dict[str, int] | None = None,
+        client_time: float | None = None,
     ) -> PaymentView:
         """Move a payment to ``target`` and append its entries as one unit.
 
         A transition repeated with the key that made it returns the stored
         state and writes nothing.
         """
-        debits = sum(p.amount_cents for p in postings if p.direction is Direction.DEBIT)
-        credits = sum(p.amount_cents for p in postings if p.direction is Direction.CREDIT)
-        if debits != credits:
-            raise UnbalancedTransactionError(f"debits {debits} != credits {credits}")
+        _check_balanced(postings)
         operation = operation_of(target)
         transaction_id = f"{payment_id}:{operation}"
         async with self._pool.acquire() as conn, conn.transaction():
@@ -180,14 +185,8 @@ class PostgresLedgerStore:
                 if current is target:
                     return _view(row)
             assert_transition(current, target)
-            await conn.executemany(
-                "INSERT INTO entries (transaction_id, account_id, direction, amount_cents)"
-                " VALUES ($1, $2, $3, $4)",
-                [
-                    (transaction_id, p.account_id, p.direction.value, p.amount_cents)
-                    for p in postings
-                ],
-            )
+            await _apply_fences(conn, fences)
+            await _insert_entries(conn, transaction_id, postings, client_time)
             if record is None:
                 await conn.execute(
                     "INSERT INTO idempotency_keys"
@@ -233,9 +232,52 @@ class PostgresLedgerStore:
                 account_id=r["account_id"],
                 direction=Direction(r["direction"]),
                 amount_cents=r["amount_cents"],
+                client_time=r["client_time"],
             )
             for r in rows
         ]
+
+    async def post_transfer(
+        self,
+        idempotency_key: str,
+        transaction_id: str,
+        postings: list[Posting],
+        fences: dict[str, int] | None = None,
+        funded_account: str | None = None,
+    ) -> str:
+        """Post a transaction outside any payment, once per key; return its id."""
+        _check_balanced(postings)
+        async with self._pool.acquire() as conn, conn.transaction():
+            claimed = await conn.fetchval(
+                "INSERT INTO idempotency_keys (key, transaction_id, operation)"
+                " VALUES ($1, $2, 'transfer') ON CONFLICT (key) DO NOTHING RETURNING key",
+                idempotency_key,
+                transaction_id,
+            )
+            if claimed is None:
+                record = await conn.fetchrow(
+                    "SELECT transaction_id, operation FROM idempotency_keys WHERE key = $1",
+                    idempotency_key,
+                )
+                if record["operation"] != "transfer":
+                    raise IdempotencyConflictError(f"key {idempotency_key} already used")
+                return record["transaction_id"]
+            await _apply_fences(conn, fences)
+            if funded_account is not None:
+                debit = sum(
+                    p.amount_cents
+                    for p in postings
+                    if p.account_id == funded_account and p.direction is Direction.DEBIT
+                )
+                if await _balance(conn, funded_account) < debit:
+                    raise InsufficientFundsError(funded_account)
+            await _insert_entries(conn, transaction_id, postings, None)
+        return transaction_id
+
+    async def balance(self, account_id: str) -> int:
+        """Credits minus debits of one account, read from the primary."""
+        async with self._pool.acquire() as conn:
+            return await _balance(conn, account_id)
 
     async def transactions_by_key(self) -> dict[str, str]:
         """Return the transaction recorded for each idempotency key."""
@@ -292,3 +334,58 @@ class PostgresLedgerStore:
             )
             for r in rows
         ]
+
+
+def _check_balanced(postings: list[Posting]) -> None:
+    """Raise :class:`UnbalancedTransactionError` when debits differ from credits."""
+    debits = sum(p.amount_cents for p in postings if p.direction is Direction.DEBIT)
+    credits = sum(p.amount_cents for p in postings if p.direction is Direction.CREDIT)
+    if debits != credits:
+        raise UnbalancedTransactionError(f"debits {debits} != credits {credits}")
+
+
+async def _apply_fences(conn: asyncpg.Connection, fences: dict[str, int] | None) -> None:
+    """Refuse a lock token lower than the one the account saw; then store it (D8).
+
+    The row is created first, then locked, so two writers of the same account
+    compare their tokens one after the other.
+    """
+    for account, token in sorted((fences or {}).items()):
+        await conn.execute(
+            "INSERT INTO account_fences VALUES ($1, 0) ON CONFLICT (account_id) DO NOTHING",
+            account,
+        )
+        current = await conn.fetchval(
+            "SELECT fence FROM account_fences WHERE account_id = $1 FOR UPDATE", account
+        )
+        if token < current:
+            raise StaleLockError(f"{account}: token {token} < {current}")
+        await conn.execute(
+            "UPDATE account_fences SET fence = $2 WHERE account_id = $1", account, token
+        )
+
+
+async def _insert_entries(
+    conn: asyncpg.Connection,
+    transaction_id: str,
+    postings: list[Posting],
+    client_time: float | None,
+) -> None:
+    """Append the postings of one transaction to the log."""
+    await conn.executemany(
+        "INSERT INTO entries (transaction_id, account_id, direction, amount_cents, client_time)"
+        " VALUES ($1, $2, $3, $4, $5)",
+        [
+            (transaction_id, p.account_id, p.direction.value, p.amount_cents, client_time)
+            for p in postings
+        ],
+    )
+
+
+async def _balance(conn: asyncpg.Connection, account_id: str) -> int:
+    """Credits minus debits of one account."""
+    return await conn.fetchval(
+        "SELECT COALESCE(SUM(CASE direction WHEN 'credit' THEN amount_cents"
+        " ELSE -amount_cents END), 0) FROM entries WHERE account_id = $1",
+        account_id,
+    )
