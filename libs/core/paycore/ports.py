@@ -36,10 +36,14 @@ class LedgerPort(Protocol):
 class ProviderPort(Protocol):
     """What the payment service needs from an external payment provider."""
 
-    async def authorize(self, card_token: str, amount_cents: int) -> ProviderResult:
-        """Reserve an amount without debiting it."""
+    async def authorize(self, key: str, card_token: str, amount_cents: int) -> ProviderResult:
+        """Reserve an amount without debiting it; repeating ``key`` never reserves twice."""
         ...
 
-    async def capture(self, hold_reference: str, amount_cents: int) -> ProviderResult:
-        """Debit an amount from an existing hold."""
+    async def capture(self, key: str, hold_reference: str, amount_cents: int) -> ProviderResult:
+        """Debit an amount from an existing hold; repeating ``key`` never debits twice."""
+        ...
+
+    async def lookup(self, key: str) -> ProviderResult | None:
+        """Ask what the operation sent with ``key`` produced; ``None`` if never received."""
         ...

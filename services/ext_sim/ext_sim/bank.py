@@ -6,6 +6,7 @@ available balance = balance - active holds.
 """
 
 import sqlite3
+import threading
 import uuid
 from dataclasses import dataclass
 
@@ -26,6 +27,11 @@ CREATE TABLE IF NOT EXISTS holds (
     card_number TEXT NOT NULL REFERENCES accounts (card_number),
     amount_cents INTEGER NOT NULL CHECK (amount_cents > 0),
     status TEXT NOT NULL CHECK (status IN ('ACTIVE', 'CAPTURED', 'RELEASED'))
+);
+CREATE TABLE IF NOT EXISTS operations (
+    key TEXT PRIMARY KEY,
+    kind TEXT NOT NULL,
+    result TEXT NOT NULL
 );
 """
 
@@ -51,6 +57,7 @@ class Bank:
         """Open the database at ``db_path`` and create the tables."""
         self._db = sqlite3.connect(db_path, check_same_thread=False)
         self._db.executescript(_SCHEMA)
+        self._lock = threading.Lock()
 
     def open_account(self, card_number: str, balance_cents: int) -> None:
         """Create a cardholder account with an opening balance."""
@@ -84,20 +91,40 @@ class Bank:
         rows = self._db.execute("SELECT card_number FROM accounts").fetchall()
         return [self.account(card_number) for (card_number,) in rows]
 
-    def authorize(self, card_token: str, amount_cents: int) -> ProviderResult:
-        """Reserve ``amount_cents`` without debiting, if the available balance allows."""
-        card_number = self._card_of(card_token)
-        if self.account(card_number).available_cents < amount_cents:
-            return ProviderResult(approved=False, reason="insufficient_funds")
-        hold_id = f"hold_{uuid.uuid4().hex}"
-        with self._db:
-            self._db.execute(
-                "INSERT INTO holds VALUES (?, ?, ?, 'ACTIVE')", (hold_id, card_number, amount_cents)
-            )
-        return ProviderResult(approved=True, reference=hold_id)
+    def lookup(self, key: str) -> ProviderResult | None:
+        """Answer what the operation sent with ``key`` produced; ``None`` if never received."""
+        row = self._db.execute("SELECT result FROM operations WHERE key = ?", (key,)).fetchone()
+        return None if row is None else ProviderResult.model_validate_json(row[0])
 
-    def capture(self, hold_id: str, amount_cents: int) -> ProviderResult:
-        """Debit an active hold; the debit and the end of the hold happen together."""
+    def authorize(self, key: str, card_token: str, amount_cents: int) -> ProviderResult:
+        """Reserve ``amount_cents`` without debiting, once per ``key``."""
+        with self._lock:
+            if (done := self.lookup(key)) is not None:
+                return done
+            card_number = self._card_of(card_token)
+            if self.account(card_number).available_cents < amount_cents:
+                return self._remember(
+                    key, "authorize", ProviderResult(approved=False, reason="insufficient_funds")
+                )
+            hold_id = f"hold_{uuid.uuid4().hex}"
+            result = ProviderResult(approved=True, reference=hold_id)
+            with self._db:
+                self._db.execute(
+                    "INSERT INTO holds VALUES (?, ?, ?, 'ACTIVE')",
+                    (hold_id, card_number, amount_cents),
+                )
+                self._insert_operation(key, "authorize", result)
+            return result
+
+    def capture(self, key: str, hold_id: str, amount_cents: int) -> ProviderResult:
+        """Debit an active hold once per ``key``; debit and end of hold happen together."""
+        with self._lock:
+            if (done := self.lookup(key)) is not None:
+                return done
+            return self._capture(key, hold_id, amount_cents)
+
+    def _capture(self, key: str, hold_id: str, amount_cents: int) -> ProviderResult:
+        """Apply a capture not seen before."""
         row = self._db.execute(
             "SELECT card_number, amount_cents, status FROM holds WHERE hold_id = ?", (hold_id,)
         ).fetchone()
@@ -105,16 +132,38 @@ class Bank:
             raise NotFoundError(f"hold {hold_id}")
         card_number, held_cents, status = row
         if status != "ACTIVE":
-            return ProviderResult(approved=False, reference=hold_id, reason="hold_not_active")
+            return self._remember(
+                key,
+                "capture",
+                ProviderResult(approved=False, reference=hold_id, reason="hold_not_active"),
+            )
         if amount_cents > held_cents:
-            return ProviderResult(approved=False, reference=hold_id, reason="amount_above_hold")
+            return self._remember(
+                key,
+                "capture",
+                ProviderResult(approved=False, reference=hold_id, reason="amount_above_hold"),
+            )
+        result = ProviderResult(approved=True, reference=hold_id)
         with self._db:
             self._db.execute(
                 "UPDATE accounts SET balance_cents = balance_cents - ? WHERE card_number = ?",
                 (amount_cents, card_number),
             )
             self._db.execute("UPDATE holds SET status = 'CAPTURED' WHERE hold_id = ?", (hold_id,))
-        return ProviderResult(approved=True, reference=hold_id)
+            self._insert_operation(key, "capture", result)
+        return result
+
+    def _remember(self, key: str, kind: str, result: ProviderResult) -> ProviderResult:
+        """Store a result that changed no balance, so a repetition gets the same answer."""
+        with self._db:
+            self._insert_operation(key, kind, result)
+        return result
+
+    def _insert_operation(self, key: str, kind: str, result: ProviderResult) -> None:
+        """Record what ``key`` produced, inside the caller's transaction."""
+        self._db.execute(
+            "INSERT INTO operations VALUES (?, ?, ?)", (key, kind, result.model_dump_json())
+        )
 
     def _card_of(self, card_token: str) -> str:
         """Resolve a token to its card number."""

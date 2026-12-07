@@ -1,10 +1,15 @@
 """HTTP interface of the external simulator (issuing bank and token vault)."""
 
-from fastapi import FastAPI, HTTPException
+import os
+from collections.abc import Callable
+from typing import Annotated
+
+from fastapi import FastAPI, Header, HTTPException, Response
 from pydantic import BaseModel, PositiveInt
 
 from ext_sim.bank import Bank
-from paycore.contracts import ProviderResult
+from ext_sim.faults import BankFaults, FaultMode, FaultRequest
+from paycore.contracts import IDEMPOTENCY_HEADER, ProviderResult
 from paycore.errors import NotFoundError
 
 
@@ -50,9 +55,48 @@ class BankCapture(BaseModel):
     amount_cents: PositiveInt
 
 
-def create_app(bank: Bank) -> FastAPI:
-    """Build the simulator application around one bank instance."""
+IdempotencyKey = Annotated[str, Header(alias=IDEMPOTENCY_HEADER)]
+
+
+def create_app(bank: Bank, faults_enabled: bool | None = None) -> FastAPI:
+    """Build the simulator application around one bank instance.
+
+    Failure controls exist only when ``faults_enabled`` (default: the
+    ``FAULTS_ENABLED`` environment variable is ``1``).
+    """
+    if faults_enabled is None:
+        faults_enabled = os.environ.get("FAULTS_ENABLED") == "1"
     app = FastAPI(title="ext_sim")
+    faults = BankFaults()
+
+    async def _run(operation: str, call: Callable[[], ProviderResult]) -> ProviderResult:
+        """Apply the programmed failure, if any, around one bank operation."""
+        armed = faults.take(operation)
+        if armed is None:
+            return call()
+        if armed.mode is FaultMode.DROP:
+            await faults.hold(armed.seconds)
+            raise HTTPException(status_code=503, detail="dropped")
+        if armed.mode is FaultMode.DELAY:
+            await faults.hold(armed.seconds)
+            return call()
+        result = call()  # LOSE_REPLY: the bank did it; the answer never arrives in time
+        await faults.hold(armed.seconds)
+        return result
+
+    if faults_enabled:
+
+        @app.post("/control/faults", status_code=204)
+        async def arm_fault(request: FaultRequest) -> Response:
+            """Test control: program a failure for the next calls of one operation."""
+            faults.arm(request)
+            return Response(status_code=204)
+
+        @app.delete("/control/faults", status_code=204)
+        async def clear_faults() -> Response:
+            """Test control: remove every programmed failure."""
+            faults.clear()
+            return Response(status_code=204)
 
     def _view(snapshot) -> AccountView:
         """Expose an account snapshot with its available balance."""
@@ -96,19 +140,31 @@ def create_app(bank: Bank) -> FastAPI:
             raise HTTPException(status_code=404, detail=str(error)) from error
 
     @app.post("/bank/authorizations")
-    async def authorize(request: BankAuthorization) -> ProviderResult:
-        """Reserve an amount; the answer says whether the bank approved."""
+    async def authorize(request: BankAuthorization, key: IdempotencyKey) -> ProviderResult:
+        """Reserve an amount once per key; the answer says whether the bank approved."""
         try:
-            return bank.authorize(request.card_token, request.amount_cents)
+            return await _run(
+                "authorize", lambda: bank.authorize(key, request.card_token, request.amount_cents)
+            )
         except NotFoundError as error:
             raise HTTPException(status_code=404, detail=str(error)) from error
 
     @app.post("/bank/captures")
-    async def capture(request: BankCapture) -> ProviderResult:
-        """Debit a hold; the answer says whether the bank approved."""
+    async def capture(request: BankCapture, key: IdempotencyKey) -> ProviderResult:
+        """Debit a hold once per key; the answer says whether the bank approved."""
         try:
-            return bank.capture(request.hold_id, request.amount_cents)
+            return await _run(
+                "capture", lambda: bank.capture(key, request.hold_id, request.amount_cents)
+            )
         except NotFoundError as error:
             raise HTTPException(status_code=404, detail=str(error)) from error
+
+    @app.get("/bank/operations/{key}")
+    async def lookup(key: str) -> ProviderResult:
+        """Status query by key: what the operation sent with it produced."""
+        result = bank.lookup(key)
+        if result is None:
+            raise HTTPException(status_code=404, detail=f"no operation with key {key}")
+        return result
 
     return app

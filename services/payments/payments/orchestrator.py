@@ -34,7 +34,9 @@ class PaymentOrchestrator:
             **request.model_dump(),
         )
         await self._ledger.create_pending(payment)
-        result = await self._provider.authorize(request.card_token, request.amount_cents)
+        result = await self._provider.authorize(
+            idempotency_key, request.card_token, request.amount_cents
+        )
         target = PaymentState.AUTHORIZED if result.approved else PaymentState.DECLINED
         return await self._ledger.transition(
             payment.payment_id, target, idempotency_key, provider_reference=result.reference
@@ -55,7 +57,9 @@ class PaymentOrchestrator:
         """
         payment = await self._ledger.get_payment(payment_id)
         assert_transition(payment.state, PaymentState.CAPTURED)
-        result = await self._provider.capture(payment.provider_reference or "", amount_cents)
+        result = await self._provider.capture(
+            idempotency_key, payment.provider_reference or "", amount_cents
+        )
         if not result.approved:
             raise ProviderDeclinedError(result.reason or "capture_declined")
         postings = [

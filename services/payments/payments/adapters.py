@@ -2,7 +2,14 @@
 
 import httpx
 
-from paycore.contracts import NewPayment, PaymentView, Posting, ProviderResult, TransitionRequest
+from paycore.contracts import (
+    IDEMPOTENCY_HEADER,
+    NewPayment,
+    PaymentView,
+    Posting,
+    ProviderResult,
+    TransitionRequest,
+)
 from paycore.errors import InvalidTransitionError, NotFoundError
 from paycore.states import PaymentState
 
@@ -64,18 +71,30 @@ class HttpBankProvider:
         """Keep the client that reaches the bank."""
         self._client = client
 
-    async def authorize(self, card_token: str, amount_cents: int) -> ProviderResult:
-        """Reserve an amount without debiting it."""
+    async def authorize(self, key: str, card_token: str, amount_cents: int) -> ProviderResult:
+        """Reserve an amount without debiting it; repeating ``key`` never reserves twice."""
         response = await self._client.post(
-            "/bank/authorizations", json={"card_token": card_token, "amount_cents": amount_cents}
+            "/bank/authorizations",
+            headers={IDEMPOTENCY_HEADER: key},
+            json={"card_token": card_token, "amount_cents": amount_cents},
         )
         response.raise_for_status()
         return ProviderResult.model_validate(response.json())
 
-    async def capture(self, hold_reference: str, amount_cents: int) -> ProviderResult:
-        """Debit an amount from an existing hold."""
+    async def capture(self, key: str, hold_reference: str, amount_cents: int) -> ProviderResult:
+        """Debit an amount from an existing hold; repeating ``key`` never debits twice."""
         response = await self._client.post(
-            "/bank/captures", json={"hold_id": hold_reference, "amount_cents": amount_cents}
+            "/bank/captures",
+            headers={IDEMPOTENCY_HEADER: key},
+            json={"hold_id": hold_reference, "amount_cents": amount_cents},
         )
+        response.raise_for_status()
+        return ProviderResult.model_validate(response.json())
+
+    async def lookup(self, key: str) -> ProviderResult | None:
+        """Ask the bank what ``key`` produced; ``None`` if it never received it."""
+        response = await self._client.get(f"/bank/operations/{key}")
+        if response.status_code == 404:
+            return None
         response.raise_for_status()
         return ProviderResult.model_validate(response.json())
