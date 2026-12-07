@@ -24,10 +24,10 @@
 ## Review Focus
 
 1. Mesma `Idempotency-Key` repetida no caminho feliz → mesmo resultado, um lançamento só (teste em Task 5).
-2. Captura de pagamento que não está `AUTHORIZED` → recusada com 409, nada gravado (Task 5).
-3. Autorização acima do saldo livre → `DECLINED`, nenhuma retenção no banco (Task 4 e Task 5).
-4. Valor zero ou negativo → 422 no contrato, antes de qualquer serviço (Task 2).
-5. `ledger` reiniciado entre autorizar e capturar (Postgres) → captura ainda funciona, estado lido do banco (Task 8).
+2. Captura de pagamento que não está `AUTHORIZED` → recusada com 409, nada gravado (Task 4).
+3. Autorização acima do saldo livre → `DECLINED`, nenhuma retenção no banco (Task 3 e Task 4).
+4. Valor zero ou negativo → 422 no contrato, antes de qualquer serviço (Task 1).
+5. `ledger` reiniciado entre autorizar e capturar (Postgres) → captura ainda funciona, estado lido do banco (Task 6).
 
 ---
 
