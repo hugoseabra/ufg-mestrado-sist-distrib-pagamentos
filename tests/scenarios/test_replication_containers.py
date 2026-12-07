@@ -54,8 +54,13 @@ async def _authorized(stack: Stack, merchant: str, token: str, amount: int, key:
     return payment
 
 
-async def _ride(stack: Stack, token: str, merchant: str) -> str:
-    """Authorize and capture 10; return the payment id."""
+async def _ride(stack: Stack, merchant: str) -> str:
+    """Authorize and capture 10 with a fresh card; return the payment id.
+
+    One card per ride: the antifraud declines a card past 5 authorizations
+    an hour (velocity rule), and these scenarios are about the ledger.
+    """
+    token = await _card(stack)
     run = uuid.uuid4().hex[:10]
     payment = await _authorized(stack, merchant, token, 1_000, f"A-{run}")
     await stack.sdk.capture(payment.payment_id, 1_000, key=f"C-{run}")
@@ -70,9 +75,8 @@ async def _captured_on(node: str, payment_ids: list[str]) -> set[str]:
 
 async def test_primary_crash_loses_no_confirmed_write(stack: Stack, say):
     """Zoom 4: the primary dies; a new one is elected; every confirmed capture is still there."""
-    token = await _card(stack)
     merchant = f"m-{uuid.uuid4().hex[:8]}"
-    confirmed = [await _ride(stack, token, merchant) for _ in range(20)]
+    confirmed = [await _ride(stack, merchant) for _ in range(20)]
 
     say(f"{len(confirmed)} capturas confirmadas")
     old = ledger_nodes.primary()
@@ -85,7 +89,7 @@ async def test_primary_crash_loses_no_confirmed_write(stack: Stack, say):
     assert await _captured_on(new, confirmed) == set(confirmed)
     say(f"as {len(confirmed)} capturas confirmadas estão no novo primário")
     stack.sdk._retries = 8  # writes resume once the ledger reconnects to the new primary
-    after = await _ride(stack, token, merchant)
+    after = await _ride(stack, merchant)
     assert await _captured_on(new, [after]) == {after}
     say("e a plataforma voltou a escrever")
 
@@ -99,7 +103,7 @@ async def test_two_replicas_down_still_writes_three_down_refuses(stack: Stack, s
 
     for node in replicas[:2]:
         ledger_nodes.control("stop", node)
-    await _ride(stack, token, merchant)
+    await _ride(stack, merchant)
     say(f"{', '.join(replicas[:2])} fora: 3 de 5 no ar, a escrita confirma")
 
     ledger_nodes.control("stop", replicas[2])
@@ -118,7 +122,7 @@ async def test_partition_minority_refuses_writes(stack: Stack, say):
     """
     token = await _card(stack)
     merchant = f"m-{uuid.uuid4().hex[:8]}"
-    before = await _ride(stack, token, merchant)
+    before = await _ride(stack, merchant)
     leader = ledger_nodes.primary()
     majority = [n for n in ledger_nodes.NODES if n != leader][:3]
 
@@ -149,9 +153,8 @@ async def test_partition_two_sides_majority_writes_minority_refuses(stack: Stack
     """
     if not ledger_nodes.can_split():
         pytest.skip("no two-sided cut in this environment (SCENARIO_SPLIT_CMD)")
-    token = await _card(stack)
     merchant = f"m-{uuid.uuid4().hex[:8]}"
-    before = [await _ride(stack, token, merchant) for _ in range(5)]
+    before = [await _ride(stack, merchant) for _ in range(5)]
     old = ledger_nodes.primary()
     companion = next(n for n in ledger_nodes.NODES if n != old)
     minority = [old, companion]
@@ -181,7 +184,7 @@ async def test_partition_two_sides_majority_writes_minority_refuses(stack: Stack
     assert new in majority
     say(f"lado maior: {new} eleito primário em {time.monotonic() - cut_at:.0f} s")
     stack.sdk._retries = 8  # writes resume once the ledger reconnects to the new primary
-    during = [await _ride(stack, token, merchant) for _ in range(3)]
+    during = [await _ride(stack, merchant) for _ in range(3)]
     assert await _captured_on(new, during) == set(during)
     say(f"lado maior: {len(during)} capturas confirmadas durante a partição")
 
@@ -212,7 +215,6 @@ async def test_primary_order_is_same_on_all_replicas(stack: Stack, say):
     One payments replica runs its clock 3 hours ahead: the clocks are only
     information, the order is the primary's log (D7, D16).
     """
-    token = await _card(stack)
     # The burst may outrun the bank's deadline on a small machine: a capture that
     # times out is resent with the same key, as any client would (D4).
     stack.sdk._retries = 8
@@ -223,7 +225,11 @@ async def test_primary_order_is_same_on_all_replicas(stack: Stack, say):
         # so the 200 captures really race for the log.
         authorized = [
             await _authorized(
-                stack, f"m-{uuid.uuid4().hex[:8]}", token, 100, f"Z3A-{uuid.uuid4().hex}"
+                stack,
+                f"m-{uuid.uuid4().hex[:8]}",
+                await _card(stack),
+                100,
+                f"Z3A-{uuid.uuid4().hex}",
             )
             for _ in range(200)
         ]
