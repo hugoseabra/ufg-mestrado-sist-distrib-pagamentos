@@ -5,6 +5,7 @@ idempotency key together; the database itself refuses edits to ``entries``
 and unbalanced transactions.
 """
 
+import json
 from importlib.resources import files
 from typing import Self
 
@@ -20,6 +21,7 @@ from paycore.contracts import (
     operation_of,
 )
 from paycore.errors import IdempotencyConflictError, NotFoundError, UnbalancedTransactionError
+from paycore.events import PaymentEvent
 from paycore.states import PaymentState, assert_transition
 
 _MIGRATIONS = ["001_init.sql", "002_idempotency.sql", "003_holds.sql"]
@@ -213,7 +215,13 @@ class PostgresLedgerStore:
                 hold_expires_at,
                 amount_cents,
             )
-        return _view(updated)
+            view = _view(updated)
+            # The event is written with the change, in the same transaction (D12).
+            await conn.execute(
+                "INSERT INTO outbox (event) VALUES ($1::jsonb)",
+                PaymentEvent.of(view).model_dump_json(),
+            )
+        return view
 
     async def entries(self) -> list[Entry]:
         """Return every entry, in log order."""
@@ -237,6 +245,25 @@ class PostgresLedgerStore:
     async def payments(self) -> list[PaymentView]:
         """Return every payment."""
         return [_view(r) for r in await self._pool.fetch("SELECT * FROM payments")]
+
+    async def pending_events(self, limit: int = 100) -> list[PaymentEvent]:
+        """Unpublished events in log order: may be published twice, never skipped."""
+        rows = await self._pool.fetch(
+            "SELECT seq, event FROM outbox WHERE NOT published ORDER BY seq LIMIT $1", limit
+        )
+        return [
+            PaymentEvent.model_validate({**json.loads(r["event"]), "seq": r["seq"]}) for r in rows
+        ]
+
+    async def mark_published(self, seqs: list[int]) -> None:
+        """Record that the events with ``seqs`` reached the bus."""
+        await self._pool.execute(
+            "UPDATE outbox SET published = TRUE WHERE seq = ANY($1::bigint[])", seqs
+        )
+
+    async def last_seq(self) -> int:
+        """Position of the newest event in the log."""
+        return await self._pool.fetchval("SELECT COALESCE(MAX(seq), 0) FROM outbox")
 
     async def authorized(self, older_than_s: float) -> list[PaymentView]:
         """Return AUTHORIZED payments untouched for more than ``older_than_s``."""

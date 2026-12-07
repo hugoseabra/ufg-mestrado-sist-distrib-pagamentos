@@ -4,6 +4,8 @@ version = "0.1.0"
 description = "Distributed payment system: course project for Distributed Systems (UFG master's program)"
 requires-python = ">=3.13"
 dependencies = [
+    "aiokafka>=0.11",
+    "redis>=5.2",
     "fastapi>=0.115",
     "asyncpg>=0.30",
     "httpx>=0.28",
@@ -35,6 +37,11 @@ pythonpath = [
     "services/payments",
     "services/gateway",
     "services/ext_sim",
+    "services/publisher",
+    "services/notifications",
+    "services/read_views",
+    "services/fraud_analytics",
+    "services/antifraud",
     "tests",
 ]
 testpaths = ["tests"]
@@ -48,7 +55,7 @@ markers = [
 [tool.ruff]
 line-length = 100
 target-version = "py313"
-src = ["libs/core", "libs/sdk", "services/ledger", "services/payments", "services/gateway", "services/ext_sim", "tests"]
+src = ["libs/core", "libs/sdk", "services/ledger", "services/payments", "services/gateway", "services/ext_sim", "services/publisher", "services/notifications", "services/read_views", "services/fraud_analytics", "services/antifraud", "tests"]
 
 [tool.ruff.lint]
 # E/F: errors, I: import order, B: likely bugs, UP: modern syntax, D: docstrings.

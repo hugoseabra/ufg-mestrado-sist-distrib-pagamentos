@@ -1,24 +1,28 @@
-# Phase 1: the whole platform with one PostgreSQL for the ledger.
+# The whole platform in containers (simulation profile).
+# Phase 4: synchronous path + outbox -> Kafka -> consumers, Valkey, views DB.
 # The five-node Patroni group replaces ledger-db in phase 5.
 name: payments
 
 x-service: &service
-  build:
-    context: ../..
-    dockerfile: Dockerfile
   restart: unless-stopped
   healthcheck:
     test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/health')"]
     interval: 2s
     timeout: 2s
-    retries: 30
+    retries: 60
+
+x-build: &build
+  context: ../..
+  dockerfile: Dockerfile
+
+x-kafka-client: &kafka-client
+  KAFKA_BOOTSTRAP: kafka:9092
+  VALKEY_URL: redis://valkey:6379/0
 
 services:
   ledger-db:
     image: postgres:17
-    environment:
-      POSTGRES_PASSWORD: postgres
-      POSTGRES_DB: ledger
+    environment: { POSTGRES_PASSWORD: postgres, POSTGRES_DB: ledger }
     ports: ["55433:5432"]
     healthcheck:
       test: ["CMD", "pg_isready", "-U", "postgres"]
@@ -26,32 +30,95 @@ services:
       timeout: 2s
       retries: 30
 
+  views-db:
+    image: postgres:17
+    environment: { POSTGRES_PASSWORD: postgres, POSTGRES_DB: views }
+    ports: ["55434:5432"]
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "postgres"]
+      interval: 2s
+      timeout: 2s
+      retries: 30
+
+  valkey:
+    image: valkey/valkey:8
+    ports: ["56379:6379"]
+    healthcheck:
+      test: ["CMD", "valkey-cli", "ping"]
+      interval: 2s
+      timeout: 2s
+      retries: 30
+
+  kafka:
+    image: apache/kafka:3.9.0
+    ports: ["9094:9094"]
+    environment:
+      KAFKA_NODE_ID: 1
+      KAFKA_PROCESS_ROLES: broker,controller
+      KAFKA_LISTENERS: PLAINTEXT://:9092,CONTROLLER://:9093,EXTERNAL://:9094
+      KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://kafka:9092,EXTERNAL://localhost:9094
+      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: CONTROLLER:PLAINTEXT,PLAINTEXT:PLAINTEXT,EXTERNAL:PLAINTEXT
+      KAFKA_CONTROLLER_QUORUM_VOTERS: 1@kafka:9093
+      KAFKA_CONTROLLER_LISTENER_NAMES: CONTROLLER
+      KAFKA_INTER_BROKER_LISTENER_NAME: PLAINTEXT
+      KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: 1
+      KAFKA_GROUP_INITIAL_REBALANCE_DELAY_MS: 0
+    healthcheck:
+      test: ["CMD-SHELL", "/opt/kafka/bin/kafka-broker-api-versions.sh --bootstrap-server localhost:9092 >/dev/null 2>&1"]
+      interval: 3s
+      timeout: 10s
+      retries: 40
+
+  kafka-init:
+    image: apache/kafka:3.9.0
+    depends_on: { kafka: { condition: service_healthy } }
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - |
+        for t in payments.events payments.events.retry payments.events.dead fraud.alerts; do
+          /opt/kafka/bin/kafka-topics.sh --bootstrap-server kafka:9092 --create --if-not-exists --topic $$t --partitions 3 --replication-factor 1
+        done
+
   ledger:
     <<: *service
-    build: { context: ../.., dockerfile: Dockerfile, args: { SERVICE: ledger } }
+    build: { <<: *build, args: { SERVICE: ledger } }
     environment:
       LEDGER_BACKEND: postgres
       LEDGER_DSN: postgresql://postgres:postgres@ledger-db:5432/ledger
-    depends_on:
-      ledger-db: { condition: service_healthy }
+    depends_on: { ledger-db: { condition: service_healthy } }
 
   ext-sim:
     <<: *service
-    build: { context: ../.., dockerfile: Dockerfile, args: { SERVICE: ext_sim } }
+    build: { <<: *build, args: { SERVICE: ext_sim } }
     environment:
       BANK_DB: /data/bank.db
       FAULTS_ENABLED: "1"
     volumes: ["bank-data:/data"]
     ports: ["8090:8000"]
 
+  antifraud:
+    <<: *service
+    build: { <<: *build, args: { SERVICE: antifraud } }
+    environment:
+      VALKEY_URL: redis://valkey:6379/0
+      FRAUD_VELOCITY_LIMIT: "5"
+      FAULTS_ENABLED: "1"
+    ports: ["8091:8000"]
+    depends_on: { valkey: { condition: service_healthy } }
+
   payments:
     <<: *service
-    build: { context: ../.., dockerfile: Dockerfile, args: { SERVICE: payments } }
+    build: { <<: *build, args: { SERVICE: payments } }
     deploy: { replicas: 2 }
     environment:
       LEDGER_URL: http://ledger:8000
       BANK_URL: http://ext-sim:8000
       BANK_TIMEOUT_S: "1"
+      ANTIFRAUD_URL: http://antifraud:8000
+      ANTIFRAUD_TIMEOUT_S: "0.3"
+      ANTIFRAUD_FAIL_OPEN_MAX_CENTS: "10000"
       # Simulation profile only: tests arm breakpoints; a crash exits the process
       # and the restart policy brings the replica back.
       FAULTS_ENABLED: "1"
@@ -59,17 +126,63 @@ services:
     depends_on:
       ledger: { condition: service_healthy }
       ext-sim: { condition: service_healthy }
+      antifraud: { condition: service_healthy }
 
   gateway:
     <<: *service
-    build: { context: ../.., dockerfile: Dockerfile, args: { SERVICE: gateway } }
+    build: { <<: *build, args: { SERVICE: gateway } }
     environment:
       PAYMENTS_URL: http://payments:8000
       API_KEYS: test-merchant-key
       FAULTS_ENABLED: "1"
     ports: ["8080:8000"]
+    depends_on: { payments: { condition: service_healthy } }
+
+  publisher:
+    <<: *service
+    build: { <<: *build, args: { SERVICE: publisher } }
+    environment:
+      <<: *kafka-client
+      LEDGER_URL: http://ledger:8000
     depends_on:
-      payments: { condition: service_healthy }
+      ledger: { condition: service_healthy }
+      kafka-init: { condition: service_completed_successfully }
+
+  notifications:
+    <<: *service
+    build: { <<: *build, args: { SERVICE: notifications } }
+    environment:
+      <<: *kafka-client
+      MAILBOX_URL: http://ext-sim:8000
+      RETRY_BACKOFF_S: "0.2"
+    ports: ["8092:8000"]
+    depends_on:
+      kafka-init: { condition: service_completed_successfully }
+      valkey: { condition: service_healthy }
+      ext-sim: { condition: service_healthy }
+
+  read-views:
+    <<: *service
+    build: { <<: *build, args: { SERVICE: read_views } }
+    environment:
+      <<: *kafka-client
+      VIEWS_DSN: postgresql://postgres:postgres@views-db:5432/views
+      LEDGER_URL: http://ledger:8000
+    ports: ["8093:8000"]
+    depends_on:
+      kafka-init: { condition: service_completed_successfully }
+      views-db: { condition: service_healthy }
+      valkey: { condition: service_healthy }
+
+  fraud-analytics:
+    <<: *service
+    build: { <<: *build, args: { SERVICE: fraud_analytics } }
+    environment:
+      <<: *kafka-client
+      FRAUD_VELOCITY_LIMIT: "5"
+    depends_on:
+      kafka-init: { condition: service_completed_successfully }
+      valkey: { condition: service_healthy }
 
 volumes:
   bank-data:

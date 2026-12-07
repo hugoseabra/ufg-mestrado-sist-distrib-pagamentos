@@ -18,6 +18,7 @@ from paycore.contracts import (
     operation_of,
 )
 from paycore.errors import IdempotencyConflictError, NotFoundError, UnbalancedTransactionError
+from paycore.events import PaymentEvent
 from paycore.states import PaymentState, assert_transition
 
 
@@ -40,6 +41,8 @@ class InMemoryLedgerStore:
         self._keys: dict[str, _KeyRecord] = {}
         self._authorize_key: dict[str, str] = {}
         self._updated_at: dict[str, float] = {}
+        self._outbox: list[PaymentEvent] = []
+        self._published: set[int] = set()
 
     def post_transaction(self, transaction_id: str, postings: list[Posting]) -> list[Entry]:
         """Append one balanced transaction and return the entries written.
@@ -134,6 +137,9 @@ class InMemoryLedgerStore:
         )
         self._payments[payment_id] = updated
         self._updated_at[payment_id] = time.monotonic()
+        # The event is written with the change, never after it (D12).
+        event = PaymentEvent.of(updated)
+        self._outbox.append(event.model_copy(update={"seq": len(self._outbox) + 1}))
         return updated
 
     async def transactions_by_key(self) -> dict[str, str]:
@@ -143,6 +149,18 @@ class InMemoryLedgerStore:
     async def payments(self) -> list[PaymentView]:
         """Return every payment."""
         return list(self._payments.values())
+
+    async def pending_events(self, limit: int = 100) -> list[PaymentEvent]:
+        """Events not yet published, in log order."""
+        return [e for e in self._outbox if e.seq not in self._published][:limit]
+
+    async def mark_published(self, seqs: list[int]) -> None:
+        """Record that the events with ``seqs`` reached the bus."""
+        self._published.update(seqs)
+
+    async def last_seq(self) -> int:
+        """Position of the newest event in the log."""
+        return len(self._outbox)
 
     async def authorized(self, older_than_s: float) -> list[PaymentView]:
         """Return AUTHORIZED payments untouched for more than ``older_than_s``."""

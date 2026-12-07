@@ -48,6 +48,15 @@ class AccountView(BaseModel):
     available_cents: int
 
 
+class MailMessage(BaseModel):
+    """A message delivered to the simulator's mailbox (standing for e-mail and SMS)."""
+
+    recipient: str
+    event_id: str
+    payment_id: str
+    text: str
+
+
 class BankRelease(BaseModel):
     """Request to cancel a hold."""
 
@@ -222,6 +231,21 @@ def create_app(
         except NotFoundError as error:
             raise HTTPException(status_code=404, detail=str(error)) from error
         return HoldView(**snapshot.__dict__)
+
+    mailbox: list[MailMessage] = []
+
+    @app.post("/mailbox", status_code=201)
+    async def deliver(message: MailMessage) -> Response:
+        """Accept a message, unless a test programmed the mailbox to refuse it."""
+        if faults.take("mailbox", message.event_id) is not None:
+            raise HTTPException(status_code=503, detail="mailbox refused the message")
+        mailbox.append(message)
+        return Response(status_code=201)
+
+    @app.get("/mailbox")
+    async def read_mailbox(payment_id: str | None = None) -> list[MailMessage]:
+        """Messages delivered, optionally for one payment (the test reads what arrived)."""
+        return [m for m in mailbox if payment_id is None or m.payment_id == payment_id]
 
     @app.get("/bank/operations/{key}")
     async def lookup(key: str) -> ProviderResult:

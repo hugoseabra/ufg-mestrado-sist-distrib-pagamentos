@@ -24,6 +24,7 @@ from paycore.errors import InvalidTransitionError, ProviderDeclinedError
 from paycore.faults import Breakpoints
 from paycore.ports import LedgerPort, ProviderPort
 from paycore.states import PaymentState, assert_transition
+from payments.fraud import HttpFraud
 
 CLEARING_ACCOUNT = "clearing:bank"
 AFTER_BANK_AUTHORIZE = "payments.after_bank_authorize"
@@ -48,10 +49,13 @@ class PaymentOrchestrator:
         ledger: LedgerPort,
         provider: ProviderPort,
         breakpoints: Breakpoints | None = None,
+        fraud: HttpFraud | None = None,
     ) -> None:
-        """Receive the ports the orchestrator depends on."""
+        """Receive the ports the orchestrator depends on; ``fraud`` is optional."""
         self._ledger = ledger
         self._provider = provider
+        self._fraud = fraud
+        self.last_fraud_reason: str | None = None
         self.breakpoints = breakpoints or Breakpoints()
 
     async def authorize(self, request: AuthorizeRequest, idempotency_key: str) -> PaymentView:
@@ -75,6 +79,15 @@ class PaymentOrchestrator:
         )
         if payment.state not in (PaymentState.PENDING, PaymentState.UNKNOWN):
             return payment
+        if payment.state is PaymentState.PENDING and self._fraud is not None:
+            verdict = await self._fraud.check(
+                request.card_token, request.merchant_id, request.amount_cents
+            )
+            self.last_fraud_reason = verdict.reason
+            if not verdict.approved:
+                return await self._record(
+                    payment.payment_id, PaymentState.DECLINED, idempotency_key
+                )
         return await self._settle_authorization(
             payment.payment_id, idempotency_key, request.card_token, request.amount_cents
         )

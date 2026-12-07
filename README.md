@@ -8,7 +8,7 @@ O código é todo em inglês. A documentação é em português.
 
 ## Situação atual
 
-Fases 1 (esqueleto e caminho feliz) e 2 (idempotência e falhas de comunicação) concluídas no código. Os níveis com contêineres rodam na sua máquina.
+Fases 1 a 4 concluídas no código: caminho feliz, idempotência e falhas de comunicação, retenção, e caminho assíncrono. Os níveis com contêineres rodam na sua máquina.
 
 | Parte | Situação |
 |---|---|
@@ -18,7 +18,9 @@ Fases 1 (esqueleto e caminho feliz) e 2 (idempotência e falhas de comunicação
 | Estrutura em contêineres (`docker compose`) e viagem em contêineres | Pronto (`make up test-scenarios`) |
 | Ensaio isolado: 5 PostgreSQL com Patroni, quórum 3 de 5 | Pronto (`make rehearsal`) |
 | Idempotência por chave, `UNKNOWN`, resolvedor de pendências, pontos de parada | Pronto (Zoom 1, Fig. 8.21, falhas 2 e 3) |
-| Retenção com validade, fila, réplicas no livro-razão, regiões | Fases 3 a 8 |
+| Retenção com validade, liberação, captura parcial, reembolso, expiração | Pronto (Zoom 2, falhas 7, 8 e 9) |
+| Caixa de saída, Kafka, notificações, visões, análise de fraude, antifraude | Pronto (falha 6 e bordas dos consumidores) |
+| Réplicas no livro-razão, trava, integração, conciliação, regiões, carga | Fases 5 a 8 |
 
 Enquanto a caixa de saída e o Kafka não existem (Fase 4), a captura é síncrona.
 

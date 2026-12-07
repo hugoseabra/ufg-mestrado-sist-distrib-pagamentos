@@ -1,6 +1,7 @@
 """HTTP interface of the ledger service."""
 
 from fastapi import FastAPI, HTTPException
+from pydantic import BaseModel
 
 from ledger.ports import LedgerStore
 from paycore.contracts import NewPayment, PaymentView, StuckPayment, TransitionRequest
@@ -10,6 +11,7 @@ from paycore.errors import (
     NotFoundError,
     UnbalancedTransactionError,
 )
+from paycore.events import PaymentEvent
 
 
 def _conflict(error: Exception) -> HTTPException:
@@ -20,6 +22,12 @@ def _conflict(error: Exception) -> HTTPException:
         UnbalancedTransactionError: "unbalanced_transaction",
     }[type(error)]
     return HTTPException(status_code=409, detail={"code": code, "message": str(error)})
+
+
+class Published(BaseModel):
+    """Positions of events the publisher delivered to the bus."""
+
+    seqs: list[int]
 
 
 def create_app(store: LedgerStore) -> FastAPI:
@@ -43,6 +51,21 @@ def create_app(store: LedgerStore) -> FastAPI:
     async def stuck(older_than_s: float = 30.0) -> list[StuckPayment]:
         """PENDING and UNKNOWN payments the resolver should settle."""
         return await store.stuck(older_than_s)
+
+    @app.get("/outbox/pending")
+    async def pending_events(limit: int = 100) -> list[PaymentEvent]:
+        """Events not yet published, in log order."""
+        return await store.pending_events(limit)
+
+    @app.post("/outbox/published", status_code=204)
+    async def mark_published(request: Published) -> None:
+        """Record that the publisher delivered these events."""
+        await store.mark_published(request.seqs)
+
+    @app.get("/outbox/last-seq")
+    async def last_seq() -> dict[str, int]:
+        """Position of the newest event, to measure how far the views lag (D11)."""
+        return {"seq": await store.last_seq()}
 
     @app.get("/payments/authorized")
     async def authorized(older_than_s: float = 30.0) -> list[PaymentView]:

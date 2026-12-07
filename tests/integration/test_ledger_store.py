@@ -338,3 +338,18 @@ async def test_amounts_follow_the_transitions(store):
 
     assert (view.hold_expires_at, view.captured_cents, view.refunded_cents) == (1e9, 3_200, 3_200)
     assert [p.payment_id for p in await store.authorized(older_than_s=0)].count(pid) == 0
+
+
+async def test_outbox_written_with_each_change(store):
+    """Every transition writes its event in the same unit; marking it published removes it."""
+    payment = _payment()
+    await store.create_pending(payment)
+    pid = payment.payment_id
+    await store.transition(pid, PaymentState.AUTHORIZED, payment.idempotency_key, "h", [])
+
+    mine = [e for e in await store.pending_events(1000) if e.payment_id == pid]
+    assert [e.event_id for e in mine] == [f"{pid}:AUTHORIZED"]
+    assert mine[0].seq <= await store.last_seq()
+
+    await store.mark_published([mine[0].seq])
+    assert pid not in {e.payment_id for e in await store.pending_events(1000)}

@@ -8,6 +8,7 @@ import os
 from paycore.http import make_client
 from payments.adapters import HttpBankProvider, HttpLedger
 from payments.api import create_app
+from payments.fraud import HttpFraud
 from payments.orchestrator import PaymentOrchestrator
 from payments.resolver import PendingResolver
 
@@ -17,6 +18,15 @@ _orchestrator = PaymentOrchestrator(
     provider=HttpBankProvider(
         make_client(os.environ["BANK_URL"]),
         timeout_s=float(os.environ.get("BANK_TIMEOUT_S", "2.0")),
+    ),
+    fraud=(
+        HttpFraud(
+            make_client(os.environ["ANTIFRAUD_URL"]),
+            timeout_s=float(os.environ.get("ANTIFRAUD_TIMEOUT_S", "0.3")),
+            fail_open_max_cents=int(os.environ.get("ANTIFRAUD_FAIL_OPEN_MAX_CENTS", "10000")),
+        )
+        if os.environ.get("ANTIFRAUD_URL")
+        else None
     ),
 )
 app = create_app(_orchestrator, resolver=PendingResolver(_ledger, _orchestrator))

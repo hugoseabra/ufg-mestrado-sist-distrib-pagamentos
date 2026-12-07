@@ -7,6 +7,7 @@ PostgreSQL behind it.
 from typing import Protocol
 
 from paycore.contracts import Entry, NewPayment, PaymentView, Posting, StuckPayment
+from paycore.events import PaymentEvent
 from paycore.states import PaymentState
 
 
@@ -53,4 +54,16 @@ class LedgerStore(Protocol):
 
     async def authorized(self, older_than_s: float) -> list[PaymentView]:
         """Return AUTHORIZED payments untouched for more than ``older_than_s``."""
+        ...
+
+    async def pending_events(self, limit: int = 100) -> list[PaymentEvent]:
+        """Events written to the outbox and not yet published, in log order."""
+        ...
+
+    async def mark_published(self, seqs: list[int]) -> None:
+        """Record that the events with ``seqs`` reached the bus."""
+        ...
+
+    async def last_seq(self) -> int:
+        """Position of the newest event in the log."""
         ...

@@ -1,8 +1,10 @@
 """Connection settings and handles of the container level."""
 
+import asyncio
 import json
 import os
 import subprocess
+import time
 from dataclasses import dataclass
 
 import httpx
@@ -94,3 +96,21 @@ def payments_control(
         status, _, text = done.stdout.partition("\n")
         out.append((int(status), text))
     return out
+
+
+KAFKA_EXTERNAL = os.environ.get("SCENARIO_KAFKA", "localhost:9094")
+NOTIFICATIONS_URL = os.environ.get("SCENARIO_NOTIFICATIONS_URL", "http://localhost:8092")
+VIEWS_URL = os.environ.get("SCENARIO_VIEWS_URL", "http://localhost:8093")
+ANTIFRAUD_URL = os.environ.get("SCENARIO_ANTIFRAUD_URL", "http://localhost:8091")
+
+
+async def eventually(check, timeout_s: float = 20.0, every_s: float = 0.3):
+    """Call the async ``check`` until it returns something truthy, or fail after ``timeout_s``."""
+    deadline = time.monotonic() + timeout_s
+    while True:
+        result = await check()
+        if result:
+            return result
+        if time.monotonic() > deadline:
+            raise AssertionError(f"condition not met in {timeout_s}s: last value {result!r}")
+        await asyncio.sleep(every_s)

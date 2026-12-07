@@ -10,21 +10,34 @@ from dataclasses import dataclass
 
 import httpx
 
+from antifraud.api import create_app as create_antifraud_app
+from antifraud.rules import Rules
 from ext_sim.api import create_app as create_ext_sim_app
 from ext_sim.bank import Bank
 from ext_sim.faults import BankFaults
+from fraud_analytics.signals import VelocitySignals
 from gateway.api import create_app as create_gateway_app
 from ledger.api import create_app as create_ledger_app
 from ledger.store import InMemoryLedgerStore
+from notifications.notifier import HttpMailbox, Notifier
+from paycore.bus import InMemoryBus
+from paycore.consumer import IdempotentConsumer
+from paycore.counters import InMemoryCounters
+from paycore.events import TOPIC_PAYMENTS, TOPIC_RETRY
 from paycore.faults import Breakpoints
 from payments.adapters import HttpBankProvider, HttpLedger
 from payments.api import create_app as create_payments_app
+from payments.fraud import HttpFraud
 from payments.orchestrator import PaymentOrchestrator
 from payments.resolver import PendingResolver
 from paysdk.client import PaymentsClient
+from publisher.relay import Relay
+from read_views.projector import InMemoryViews, Projector
 
 TEST_API_KEY = "test-merchant-key"
 BANK_TIMEOUT_S = 0.2
+FRAUD_VELOCITY_LIMIT = 5
+FAIL_OPEN_MAX_CENTS = 10_000
 
 
 @dataclass
@@ -40,6 +53,21 @@ class Platform:
     payments_breakpoints: Breakpoints
     orchestrator: PaymentOrchestrator
     resolver: PendingResolver
+    bus: InMemoryBus
+    counters: InMemoryCounters
+    relay: Relay
+    consumers: dict[str, IdempotentConsumer]
+    projector: Projector
+    antifraud: httpx.AsyncClient
+
+    async def drain(self) -> None:
+        """Publish the outbox and let every consumer catch up (retries included)."""
+        for _ in range(10):
+            await self.relay.drain()
+            for consumer in self.consumers.values():
+                await consumer.drain()
+            if not await self.ledger_store.pending_events():
+                return
 
 
 def _in_process(app, stack: AsyncExitStack, name: str) -> httpx.AsyncClient:
@@ -62,11 +90,21 @@ def build_platform(stack: AsyncExitStack) -> Platform:
     ledger_store = InMemoryLedgerStore()
     ledger = _in_process(create_ledger_app(ledger_store), stack, "ledger")
 
+    counters = InMemoryCounters()
+    antifraud = _in_process(
+        create_antifraud_app(
+            Rules(counters, velocity_limit=FRAUD_VELOCITY_LIMIT), faults_enabled=True
+        ),
+        stack,
+        "antifraud",
+    )
+
     payments_breakpoints = Breakpoints(exit_process=False)
     orchestrator = PaymentOrchestrator(
         ledger=HttpLedger(ledger),
         provider=HttpBankProvider(ext_sim, timeout_s=BANK_TIMEOUT_S),
         breakpoints=payments_breakpoints,
+        fraud=HttpFraud(antifraud, timeout_s=0.1, fail_open_max_cents=FAIL_OPEN_MAX_CENTS),
     )
     resolver = PendingResolver(orchestrator._ledger, orchestrator)
     payments = _in_process(
@@ -87,6 +125,23 @@ def build_platform(stack: AsyncExitStack) -> Platform:
         "gateway",
     )
     sdk = PaymentsClient(gateway=gateway, vault=ext_sim, api_key=TEST_API_KEY, backoff_s=0.01)
+
+    bus = InMemoryBus()
+    relay = Relay(ledger_store, bus, Breakpoints(exit_process=False))
+    projector = Projector(InMemoryViews())
+    handlers = {
+        "notifications": Notifier(HttpMailbox(ext_sim)).handle,
+        "read_views": projector.handle,
+        "fraud_analytics": VelocitySignals(
+            counters, bus, limit=FRAUD_VELOCITY_LIMIT, window_s=3600
+        ).handle,
+    }
+    consumers = {
+        group: IdempotentConsumer(
+            group, bus.consumer(group, TOPIC_PAYMENTS, TOPIC_RETRY), bus, counters, handler
+        )
+        for group, handler in handlers.items()
+    }
     return Platform(
         sdk=sdk,
         gateway=gateway,
@@ -97,4 +152,10 @@ def build_platform(stack: AsyncExitStack) -> Platform:
         payments_breakpoints=payments_breakpoints,
         orchestrator=orchestrator,
         resolver=resolver,
+        bus=bus,
+        counters=counters,
+        relay=relay,
+        consumers=consumers,
+        projector=projector,
+        antifraud=antifraud,
     )
