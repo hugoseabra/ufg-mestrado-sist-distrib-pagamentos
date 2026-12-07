@@ -1,0 +1,45 @@
+"""Storage port of the ledger service.
+
+The HTTP layer depends only on this protocol; the profile picks memory or
+PostgreSQL behind it.
+"""
+
+from typing import Protocol
+
+from paycore.contracts import Entry, NewPayment, PaymentView, Posting
+from paycore.states import PaymentState
+
+
+class LedgerStore(Protocol):
+    """Everything the ledger service stores, with the same rules in every adapter."""
+
+    async def create_pending(self, payment: NewPayment) -> PaymentView:
+        """Record a payment as PENDING together with its idempotency key."""
+        ...
+
+    async def get_payment(self, payment_id: str) -> PaymentView:
+        """Return a payment or raise ``NotFoundError``."""
+        ...
+
+    async def transition(
+        self,
+        payment_id: str,
+        target: PaymentState,
+        idempotency_key: str,
+        provider_reference: str | None,
+        postings: list[Posting],
+    ) -> PaymentView:
+        """Move a payment to ``target`` and append its entries as one unit."""
+        ...
+
+    async def entries(self) -> list[Entry]:
+        """Return every entry, in log order."""
+        ...
+
+    async def transactions_by_key(self) -> dict[str, str]:
+        """Return the transaction recorded for each idempotency key."""
+        ...
+
+    async def payments(self) -> list[PaymentView]:
+        """Return every payment."""
+        ...

@@ -37,25 +37,25 @@ class InMemoryLedgerStore:
         self._entries.extend(written)
         return written
 
-    def entries(self) -> list[Entry]:
+    async def entries(self) -> list[Entry]:
         """Return every entry, in log order."""
         return list(self._entries)
 
-    def create_pending(self, payment: NewPayment) -> PaymentView:
+    async def create_pending(self, payment: NewPayment) -> PaymentView:
         """Record a payment as PENDING together with its idempotency key."""
         view = PaymentView(state=PaymentState.PENDING, **payment.model_dump())
         self._payments[payment.payment_id] = view
         self._transaction_by_key[payment.idempotency_key] = payment.payment_id
         return view
 
-    def get_payment(self, payment_id: str) -> PaymentView:
+    async def get_payment(self, payment_id: str) -> PaymentView:
         """Return a payment or raise :class:`NotFoundError`."""
         try:
             return self._payments[payment_id]
         except KeyError:
             raise NotFoundError(payment_id) from None
 
-    def transition(
+    async def transition(
         self,
         payment_id: str,
         target: PaymentState,
@@ -69,7 +69,7 @@ class InMemoryLedgerStore:
         together: a refused transition or an unbalanced transaction leaves the
         ledger exactly as it was.
         """
-        current = self.get_payment(payment_id)
+        current = await self.get_payment(payment_id)
         assert_transition(current.state, target)
         transaction_id = f"{payment_id}:{target}"
         if postings:
@@ -84,6 +84,10 @@ class InMemoryLedgerStore:
         self._payments[payment_id] = updated
         return updated
 
-    def transactions_by_key(self) -> dict[str, str]:
+    async def transactions_by_key(self) -> dict[str, str]:
         """Return the transaction recorded for each idempotency key."""
         return dict(self._transaction_by_key)
+
+    async def payments(self) -> list[PaymentView]:
+        """Return every payment."""
+        return list(self._payments.values())

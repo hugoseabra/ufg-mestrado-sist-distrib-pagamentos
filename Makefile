@@ -4,7 +4,7 @@ VENV   ?= .venv
 BIN    := $(VENV)/bin
 
 .DEFAULT_GOAL := help
-.PHONY: help install lint format test test-unit test-memory report clean
+.PHONY: help install lint format test test-unit test-memory test-postgres pg-up pg-down up down test-scenarios stats rehearsal rehearsal-down report clean
 
 help: ## List the available commands
 	@grep -E '^[a-z-]+:.*##' $(MAKEFILE_LIST) | awk 'BEGIN {FS = ":.*## "}; {printf "  %-14s %s\n", $$1, $$2}'
@@ -30,6 +30,39 @@ test-unit: ## Run the local rules only (state machine, double entry)
 
 test-memory: ## Run the scenarios with all services in one process
 	$(BIN)/pytest -v tests/memory
+
+PG_DSN ?= postgresql://postgres:postgres@localhost:55432/ledger
+COMPOSE  := docker compose -f infra/compose/docker-compose.yml
+REHEARSE := docker compose -f infra/rehearsal/docker-compose.patroni.yml
+
+pg-up: ## Start a single PostgreSQL for the ledger adapter tests (port 55432)
+	docker run -d --rm --name ledger-pg-test -e POSTGRES_PASSWORD=postgres -e POSTGRES_DB=ledger -p 55432:5432 postgres:17
+	@until docker exec ledger-pg-test pg_isready -U postgres >/dev/null 2>&1; do sleep 1; done
+
+pg-down: ## Stop the PostgreSQL used by the adapter tests
+	docker stop ledger-pg-test
+
+test-postgres: ## Run the ledger store tests against PostgreSQL (needs make pg-up)
+	LEDGER_DSN=$(PG_DSN) $(BIN)/pytest -v tests/integration
+
+up: ## Build and start the whole platform in containers
+	$(COMPOSE) up -d --build --wait
+
+down: ## Stop the platform and remove its volumes
+	$(COMPOSE) down -v
+
+test-scenarios: ## Run the scenarios against the platform in containers (needs make up)
+	$(BIN)/pytest -v -m scenario tests/scenarios
+
+stats: ## Show the memory each container uses
+	docker stats --no-stream --format "table {{.Name}}\t{{.MemUsage}}"
+
+rehearsal: ## Start the five-node Patroni group and run the quorum rehearsal
+	$(REHEARSE) up -d --wait
+	$(BIN)/pytest -v -m rehearsal tests/rehearsal
+
+rehearsal-down: ## Stop the Patroni rehearsal and remove its volumes
+	$(REHEARSE) down -v
 
 report: ## Run the tests and write reports/tests.html
 	$(BIN)/pytest -v --html=reports/tests.html --self-contained-html

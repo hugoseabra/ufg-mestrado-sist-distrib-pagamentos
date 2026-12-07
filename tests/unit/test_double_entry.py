@@ -6,8 +6,10 @@ from ledger.store import InMemoryLedgerStore
 from paycore.contracts import Direction, Posting
 from paycore.errors import UnbalancedTransactionError
 
+pytestmark = pytest.mark.anyio
 
-def test_balanced_transaction_is_appended_in_sequence():
+
+async def test_balanced_transaction_is_appended_in_sequence():
     """Debits equal credits: both entries are written with growing seq numbers."""
     store = InMemoryLedgerStore()
 
@@ -20,10 +22,10 @@ def test_balanced_transaction_is_appended_in_sequence():
     )
 
     assert [entry.seq for entry in entries] == [1, 2]
-    assert store.entries() == entries
+    assert await store.entries() == entries
 
 
-def test_unbalanced_transaction_is_rejected_and_writes_nothing():
+async def test_unbalanced_transaction_is_rejected_and_writes_nothing():
     """Debits differ from credits: the whole transaction is refused."""
     store = InMemoryLedgerStore()
 
@@ -36,4 +38,4 @@ def test_unbalanced_transaction_is_rejected_and_writes_nothing():
             ],
         )
 
-    assert store.entries() == []
+    assert await store.entries() == []

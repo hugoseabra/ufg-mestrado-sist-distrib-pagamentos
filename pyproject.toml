@@ -5,6 +5,7 @@ description = "Distributed payment system: course project for Distributed System
 requires-python = ">=3.13"
 dependencies = [
     "fastapi>=0.115",
+    "asyncpg>=0.30",
     "httpx>=0.28",
     "pydantic>=2.9",
 ]
@@ -38,6 +39,11 @@ pythonpath = [
 ]
 testpaths = ["tests"]
 addopts = "-ra"
+markers = [
+    "postgres: needs a PostgreSQL reachable at LEDGER_DSN",
+    "scenario: needs the docker compose stack",
+    "rehearsal: needs the Patroni rehearsal stack",
+]
 
 [tool.ruff]
 line-length = 100

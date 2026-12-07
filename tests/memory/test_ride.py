@@ -24,7 +24,7 @@ async def test_ride_authorize_and_capture(platform: Platform):
     assert authorized.state is PaymentState.AUTHORIZED
     account = platform.bank.account(CARD)
     assert (account.balance_cents, account.available_cents) == (10_000, 6_000)
-    assert platform.ledger_store.entries() == []
+    assert await platform.ledger_store.entries() == []
 
     captured = await platform.sdk.capture(authorized.payment_id, amount_cents=4_000, key="K2")
 
@@ -32,13 +32,14 @@ async def test_ride_authorize_and_capture(platform: Platform):
     account = platform.bank.account(CARD)
     assert (account.balance_cents, account.available_cents) == (6_000, 6_000)
     assert [
-        (e.seq, e.account_id, e.direction, e.amount_cents) for e in platform.ledger_store.entries()
+        (e.seq, e.account_id, e.direction, e.amount_cents)
+        for e in await platform.ledger_store.entries()
     ] == [
         (1, "clearing:bank", Direction.DEBIT, 4_000),
         (2, "merchant:rides", Direction.CREDIT, 4_000),
     ]
-    assert_safety(platform)
-    assert_reached_final_state(platform, authorized.payment_id)
+    await assert_safety(platform)
+    await assert_reached_final_state(platform, authorized.payment_id)
 
 
 async def test_authorization_is_declined_when_funds_are_insufficient(platform: Platform):
@@ -52,9 +53,9 @@ async def test_authorization_is_declined_when_funds_are_insufficient(platform: P
 
     assert declined.state is PaymentState.DECLINED
     assert platform.bank.account(CARD).available_cents == 3_000
-    assert platform.ledger_store.entries() == []
-    assert_safety(platform)
-    assert_reached_final_state(platform, declined.payment_id)
+    assert await platform.ledger_store.entries() == []
+    await assert_safety(platform)
+    await assert_reached_final_state(platform, declined.payment_id)
 
 
 async def test_gateway_refuses_money_movement_without_idempotency_key(platform: Platform):
@@ -66,7 +67,7 @@ async def test_gateway_refuses_money_movement_without_idempotency_key(platform: 
     )
 
     assert response.status_code == 400
-    assert platform.ledger_store.transactions_by_key() == {}
+    assert await platform.ledger_store.transactions_by_key() == {}
 
 
 async def test_gateway_refuses_unknown_api_key(platform: Platform):
@@ -78,7 +79,7 @@ async def test_gateway_refuses_unknown_api_key(platform: Platform):
     )
 
     assert response.status_code == 401
-    assert platform.ledger_store.transactions_by_key() == {}
+    assert await platform.ledger_store.transactions_by_key() == {}
 
 
 async def test_capture_of_declined_payment_does_not_touch_bank(platform: Platform):
@@ -97,5 +98,5 @@ async def test_capture_of_declined_payment_does_not_touch_bank(platform: Platfor
 
     assert response.status_code == 409
     assert platform.bank.account(CARD).balance_cents == 3_000
-    assert platform.ledger_store.entries() == []
-    assert_safety(platform)
+    assert await platform.ledger_store.entries() == []
+    await assert_safety(platform)

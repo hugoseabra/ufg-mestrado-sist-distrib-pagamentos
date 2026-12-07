@@ -8,3 +8,4 @@ reports/
 *.db
 .DS_Store
 .transfer/
+*.egg-info/
