@@ -65,6 +65,9 @@ async def test_duplicate_notification_is_ignored(stack: Stack, say):
     await eventually(lambda: _two(stack, payment_id), timeout_s=30)
 
     events = await _events_of(payment_id)
+    async with httpx.AsyncClient(base_url=NOTIFICATIONS_URL) as notifications:
+        # Read the counter before publishing: the consumer may skip the copies at once.
+        before = (await notifications.get("/stats")).json()["skipped"]
     say(f"os {len(events)} eventos da corrida são publicados de novo no Kafka (entrega duplicada)")
     producer = AIOKafkaProducer(bootstrap_servers=KAFKA_EXTERNAL)
     await producer.start()
@@ -75,7 +78,6 @@ async def test_duplicate_notification_is_ignored(stack: Stack, say):
         await producer.stop()
 
     async with httpx.AsyncClient(base_url=NOTIFICATIONS_URL) as notifications:
-        before = (await notifications.get("/stats")).json()["skipped"]
         await eventually(
             lambda: _skipped_at_least(notifications, before + len(events)), timeout_s=30
         )

@@ -73,31 +73,55 @@ def payments_control(
         return out
     out = []
     for index in replicas or range(1, PAYMENTS_REPLICAS + 1):
-        done = subprocess.run(
-            [
-                "docker",
-                "compose",
-                "-f",
-                COMPOSE_FILE,
-                "exec",
-                "-T",
-                "--index",
-                str(index),
-                "payments",
-                "python",
-                "-c",
-                _IN_CONTAINER,
-                method,
-                path,
-                payload,
-            ],
-            capture_output=True,
-            text=True,
-            check=True,
-        )
+        done = _exec_when_up(index, method, path, payload)
         status, _, text = done.stdout.partition("\n")
         out.append((int(status), text))
     return out
+
+
+def _exec_when_up(
+    index: int, method: str, path: str, payload: str, timeout_s: float = 40.0
+) -> subprocess.CompletedProcess:
+    """Run the call inside one payments replica, waiting while it restarts.
+
+    A scenario that crashes a replica on purpose (a breakpoint) leaves it
+    restarting for a few seconds; ``docker compose exec`` fails meanwhile.
+    """
+    deadline = time.monotonic() + timeout_s
+    while True:
+        try:
+            return _exec(index, method, path, payload)
+        except subprocess.CalledProcessError:
+            if time.monotonic() > deadline:
+                raise
+            time.sleep(1)
+
+
+def _exec(index: int, method: str, path: str, payload: str) -> subprocess.CompletedProcess:
+    """One ``docker compose exec`` of the in-container client."""
+    done = subprocess.run(
+        [
+            "docker",
+            "compose",
+            "-f",
+            COMPOSE_FILE,
+            "exec",
+            "-T",
+            "--index",
+            str(index),
+            "payments",
+            "python",
+            "-c",
+            _IN_CONTAINER,
+            method,
+            path,
+            payload,
+        ],
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    return done
 
 
 KAFKA_EXTERNAL = os.environ.get("SCENARIO_KAFKA", "localhost:9094")
