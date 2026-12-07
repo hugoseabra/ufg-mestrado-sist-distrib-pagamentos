@@ -237,6 +237,8 @@ services:
     environment:
       BANK_DB: /data/bank.db
       FAULTS_ENABLED: "1"
+      WEBHOOK_URL: http://integration:8000/webhooks
+      WEBHOOK_SECRET: sim-secret
     volumes: ["bank-data:/data"]
     ports: ["8090:8000"]
 
@@ -256,7 +258,7 @@ services:
     deploy: { replicas: 2 }
     environment:
       LEDGER_URL: http://ledger:8000
-      BANK_URL: http://ext-sim:8000
+      INTEGRATION_URL: http://integration:8000
       BANK_TIMEOUT_S: "1"
       ANTIFRAUD_URL: http://antifraud:8000
       ANTIFRAUD_TIMEOUT_S: "0.3"
@@ -269,8 +271,38 @@ services:
       FAULTS_EXIT: "1"
     depends_on:
       ledger: { condition: service_healthy }
-      ext-sim: { condition: service_healthy }
+      integration: { condition: service_healthy }
       antifraud: { condition: service_healthy }
+
+  integration:
+    <<: *service
+    build: { <<: *build, args: { SERVICE: integration } }
+    environment:
+      SIMULATOR_URL: http://ext-sim:8000
+      PAYMENTS_URL: http://payments:8000
+      VALKEY_URL: redis://valkey:6379/0
+      WEBHOOK_SECRET: sim-secret
+      PROVIDER_TIMEOUT_S: "1"
+      BREAKER_THRESHOLD: "3"
+      BREAKER_OPEN_S: "3"
+    ports: ["8094:8000"]
+    depends_on:
+      ext-sim: { condition: service_healthy }
+      valkey: { condition: service_healthy }
+
+  reconciliation:
+    <<: *service
+    build: { <<: *build, args: { SERVICE: reconciliation } }
+    environment:
+      LEDGER_URL: http://ledger:8000
+      INTEGRATION_URL: http://integration:8000
+      PAYMENTS_URL: http://payments:8000
+      REPORTS_DIR: /reports
+    volumes: ["../../reports/reconciliation:/reports"]
+    ports: ["8095:8000"]
+    depends_on:
+      ledger: { condition: service_healthy }
+      integration: { condition: service_healthy }
 
   gateway:
     <<: *service

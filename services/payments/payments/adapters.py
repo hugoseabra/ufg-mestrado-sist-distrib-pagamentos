@@ -250,6 +250,13 @@ class HttpBankProvider:
         response.raise_for_status()
         return response.json()["status"]
 
+    async def fx_rate(self, pair: str) -> int:
+        """Current exchange rate of ``pair``, in millionths."""
+        path = "/provider/fx" if self._prefix == "/provider" else "/fx/rate"
+        response = await self._client.get(path, params={"pair": pair})
+        response.raise_for_status()
+        return int(response.json()["rate_micros"])
+
     async def lookup(self, key: str) -> ProviderResult | None:
         """Ask the bank what ``key`` produced; ``None`` if it never received it."""
         try:

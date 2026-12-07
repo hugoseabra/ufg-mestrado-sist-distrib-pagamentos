@@ -5,7 +5,7 @@ RUN pip install --no-cache-dir "fastapi>=0.115" "httpx>=0.28" "pydantic>=2.9" \
     "asyncpg>=0.30" "aiokafka>=0.11" "redis>=5.2" "uvicorn[standard]>=0.32"
 COPY libs ./libs
 COPY services ./services
-ENV PYTHONPATH=/app/libs/core:/app/libs/sdk:/app/services/ledger:/app/services/payments:/app/services/gateway:/app/services/ext_sim:/app/services/publisher:/app/services/notifications:/app/services/read_views:/app/services/fraud_analytics:/app/services/antifraud
+ENV PYTHONPATH=/app/libs/core:/app/libs/sdk:/app/services/ledger:/app/services/payments:/app/services/gateway:/app/services/ext_sim:/app/services/publisher:/app/services/notifications:/app/services/read_views:/app/services/fraud_analytics:/app/services/antifraud:/app/services/integration:/app/services/reconciliation
 ARG SERVICE
 ENV SERVICE=${SERVICE}
 EXPOSE 8000

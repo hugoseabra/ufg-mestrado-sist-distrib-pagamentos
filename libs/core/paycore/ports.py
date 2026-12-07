@@ -105,6 +105,10 @@ class ProviderPort(Protocol):
         """The provider's status of a hold: ACTIVE, CAPTURED, RELEASED or EXPIRED."""
         ...
 
+    async def fx_rate(self, pair: str) -> int:
+        """Current exchange rate of ``pair``, in millionths."""
+        ...
+
     async def lookup(self, key: str) -> ProviderResult | None:
         """Ask what the operation sent with ``key`` produced; ``None`` if never received."""
         ...

@@ -45,6 +45,7 @@ def create_app(
         """Answer the container healthcheck."""
         return {"status": "ok"}
 
+    @app.api_route("/quotes", methods=["POST"])
     @app.api_route("/payouts", methods=["POST"])
     @app.api_route("/payments", methods=["POST"])
     @app.api_route("/payments/{path:path}", methods=["GET", "POST"])
@@ -53,7 +54,8 @@ def create_app(
         if request.headers.get(API_KEY_HEADER) not in api_keys:
             return JSONResponse({"detail": "unknown API key"}, status_code=401)
         key = request.headers.get(IDEMPOTENCY_HEADER)
-        if request.method == "POST" and not key:
+        moves_money = request.method == "POST" and request.url.path != "/quotes"
+        if moves_money and not key:
             return JSONResponse({"detail": "Idempotency-Key header is required"}, status_code=400)
         try:
             upstream = await payments.request(

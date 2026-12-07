@@ -24,10 +24,11 @@ from paycore.contracts import (
     Posting,
     ProviderResult,
 )
-from paycore.errors import InvalidTransitionError, ProviderDeclinedError
+from paycore.errors import InvalidTransitionError, NotFoundError, ProviderDeclinedError
 from paycore.faults import Breakpoints
 from paycore.locks import LockPort
 from paycore.ports import LedgerPort, ProviderPort
+from paycore.quotes import Quote, QuoteExpiredError, QuoteInvalidError, issue, verify
 from paycore.states import PaymentState, assert_transition
 from payments.fraud import HttpFraud
 
@@ -66,6 +67,8 @@ class PaymentOrchestrator:
         self._locks = locks
         self._lock_ttl_s = lock_ttl_s
         self.clock_skew_s = 0.0
+        self.quote_secret = "quote-secret"
+        self.quote_ttl_s = 60.0
         self.paused_after_lock_s = 0.0
         self.last_fraud_reason: str | None = None
         self.breakpoints = breakpoints or Breakpoints()
@@ -80,7 +83,18 @@ class PaymentOrchestrator:
 
         Raises:
             IdempotencyConflictError: the key was used with a different body.
+            QuoteExpiredError: the payment carries a quote past its validity (D17).
+            QuoteInvalidError: the quote is not genuine or does not match the amount.
         """
+        if request.quote is not None:
+            try:
+                self._check_quote(request)
+            except QuoteExpiredError as expired:
+                # A retry of a payment made while the quote was valid still gets its answer.
+                try:
+                    return await self._ledger.get_payment(payment_id_for(idempotency_key))
+                except NotFoundError:
+                    raise expired from None
         payment = await self._ledger.create_pending(
             NewPayment(
                 payment_id=payment_id_for(idempotency_key),
@@ -138,6 +152,24 @@ class PaymentOrchestrator:
             # Confirmed later by the provider's notice (D14): the outcome is open.
             return await self._record(payment_id, PaymentState.UNKNOWN, key)
         return await self._record_authorization(payment_id, key, result)
+
+    async def quote(self, pair: str, amount_cents: int) -> tuple[Quote, str]:
+        """Lock an exchange rate for ``quote_ttl_s`` seconds; return it and its token (D17)."""
+        rate = await self._provider.fx_rate(pair)
+        quote = Quote(
+            pair=pair,
+            rate_micros=rate,
+            amount_cents=amount_cents,
+            converted_cents=amount_cents * rate // 1_000_000,
+            expires_at=self.client_time() + self.quote_ttl_s,
+        )
+        return quote, issue(quote, self.quote_secret)
+
+    def _check_quote(self, request: AuthorizeRequest) -> None:
+        """The quote must be genuine, valid and match the amount being charged."""
+        quote = verify(request.quote or "", self.quote_secret, self.client_time())
+        if quote.converted_cents != request.amount_cents:
+            raise QuoteInvalidError("amount differs from the quote")
 
     async def confirm(self, key: str, result: ProviderResult) -> PaymentView:
         """A provider's notice settled the authorization sent with ``key``."""

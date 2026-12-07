@@ -26,11 +26,30 @@ from paycore.errors import (
 )
 from paycore.faults import ArmRequest
 from paycore.locks import LockTimeoutError
+from paycore.quotes import QuoteExpiredError, QuoteInvalidError
 from paycore.states import PaymentState
 from payments.orchestrator import PaymentOrchestrator
 from payments.resolver import PendingResolver
 
 IdempotencyKey = Annotated[str, Header(alias="Idempotency-Key")]
+
+
+class QuoteRequest(BaseModel):
+    """Ask for a locked exchange rate."""
+
+    pair: str
+    amount_cents: int
+
+
+class QuoteResponse(BaseModel):
+    """A locked rate and the token to bring back with the payment."""
+
+    quote: str
+    pair: str
+    rate_micros: int
+    amount_cents: int
+    converted_cents: int
+    expires_at: float
 
 
 class Confirmation(BaseModel):
@@ -119,8 +138,12 @@ def create_app(
         """Reserve an amount on a card; UNKNOWN answers 202 (outcome still open)."""
         try:
             view = await orchestrator.authorize(request, idempotency_key)
-        except IdempotencyConflictError as error:
+        except (IdempotencyConflictError, QuoteInvalidError) as error:
             raise HTTPException(status_code=409, detail=str(error)) from error
+        except QuoteExpiredError as error:
+            raise HTTPException(
+                status_code=409, detail=f"quote_expired: ask for a new quote ({error})"
+            ) from error
         if view.state is PaymentState.UNKNOWN:
             response.status_code = 202
         return view
@@ -170,6 +193,12 @@ def create_app(
             raise HTTPException(status_code=503, detail="account busy, try again") from error
         except ProviderDeclinedError as error:
             raise HTTPException(status_code=422, detail=str(error)) from error
+
+    @app.post("/quotes")
+    async def quote(request: QuoteRequest) -> QuoteResponse:
+        """Lock an exchange rate for a while (D17)."""
+        locked, token = await orchestrator.quote(request.pair, request.amount_cents)
+        return QuoteResponse(quote=token, **locked.model_dump())
 
     @app.post("/internal/confirmations")
     async def confirmation(request: Confirmation) -> PaymentView:
