@@ -64,6 +64,7 @@ stats: ## Show the memory each container uses
 	docker stats --no-stream --format "table {{.Name}}\t{{.MemUsage}}"
 
 rehearsal: ## Start the five-node Patroni group and run the quorum rehearsal
+	$(REHEARSE) build
 	$(REHEARSE) up -d --wait
 	$(BIN)/pytest -v -m rehearsal tests/rehearsal
 

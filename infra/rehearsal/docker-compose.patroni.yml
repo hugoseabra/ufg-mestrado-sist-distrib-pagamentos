@@ -8,6 +8,8 @@ x-patroni: &patroni
     context: .
     dockerfile: Dockerfile.patroni
   image: rehearsal-patroni:17
+  # Local image only: build it, never try to pull it from a registry.
+  pull_policy: build
   depends_on: [etcd1, etcd2, etcd3]
   healthcheck:
     test: ["CMD", "curl", "-fs", "http://localhost:8008/health"]
