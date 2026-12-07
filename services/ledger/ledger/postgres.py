@@ -8,6 +8,7 @@ and unbalanced transactions.
 import asyncio
 import functools
 import json
+import urllib.parse
 from importlib.resources import files
 from typing import Self
 
@@ -56,6 +57,56 @@ _UNAVAILABLE = (
 )
 
 
+def single_host_dsns(dsn: str) -> list[str]:
+    """Split ``user@host1:port,host2:port/db?opts`` into one DSN per host."""
+    parts = urllib.parse.urlsplit(dsn)
+    userinfo, at, hosts = parts.netloc.rpartition("@")
+    return [
+        urllib.parse.urlunsplit(parts._replace(netloc=f"{userinfo}{at}{host}"))
+        for host in hosts.split(",")
+    ]
+
+
+async def connect_to_primary(
+    dsn: str, *, connect_timeout_s: float = 2.0, **options
+) -> asyncpg.Connection:
+    """Open a connection on the node that accepts writes, asking every host at once.
+
+    The driver walks the host list in order under a single deadline. A host
+    that drops packets (a network partition, not a crash) uses that whole
+    deadline and hides the primary listed after it. Asking all of them
+    together makes a failover cost one connection time, whatever the order.
+    """
+    attempts = [
+        asyncio.ensure_future(asyncpg.connect(single, timeout=connect_timeout_s, **options))
+        for single in single_host_dsns(dsn)
+    ]
+    chosen: asyncpg.Connection | None = None
+    last_error: BaseException | None = None
+    try:
+        for finished in asyncio.as_completed(attempts):
+            try:
+                chosen = await finished
+                break
+            except (
+                OSError,
+                asyncpg.PostgresError,
+                asyncpg.InterfaceError,
+                asyncpg.InternalClientError,
+            ) as error:
+                last_error = error  # down, cut off, or not the primary: ask the others
+    finally:
+        for attempt in attempts:
+            if not attempt.done():
+                attempt.cancel()
+            elif not attempt.cancelled() and attempt.exception() is None:
+                if attempt.result() is not chosen:
+                    attempt.result().terminate()
+    if chosen is None:
+        raise ConnectionError(f"no ledger node accepts writes: {last_error!r}")
+    return chosen
+
+
 def _resilient(method):
     """Turn "no primary / no confirmation" into :class:`LedgerUnavailableError`.
 
@@ -98,15 +149,23 @@ class PostgresLedgerStore:
         self._pool = pool
 
     @classmethod
-    async def connect(cls, dsn: str, command_timeout_s: float = 5.0) -> Self:
+    async def connect(
+        cls, dsn: str, command_timeout_s: float = 5.0, connect_timeout_s: float = 2.0
+    ) -> Self:
         """Open a pool on ``dsn`` and apply the pending migrations.
 
         ``dsn`` may list every node (``host1:port,host2:port,...``) with
-        ``target_session_attrs=read-write``: the driver finds the primary.
-        A statement not confirmed in ``command_timeout_s`` (no quorum) fails.
+        ``target_session_attrs=read-write``: each new connection looks for the
+        primary on all of them at once (:func:`connect_to_primary`), giving a
+        node ``connect_timeout_s`` to answer. A statement not confirmed in
+        ``command_timeout_s`` (no quorum) fails.
         """
         pool = await asyncpg.create_pool(
-            dsn, min_size=0, max_size=10, command_timeout=command_timeout_s
+            dsn,
+            min_size=0,
+            max_size=10,
+            command_timeout=command_timeout_s,
+            connect=functools.partial(connect_to_primary, connect_timeout_s=connect_timeout_s),
         )
         store = cls(pool)
         await store._migrate()

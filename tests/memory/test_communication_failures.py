@@ -51,6 +51,32 @@ async def test_bank_timeout_goes_unknown_then_retry_settles(platform: Platform):
     await assert_safety(platform)
 
 
+async def test_capture_without_bank_answer_is_a_timeout_and_the_retry_captures_once(
+    platform: Platform,
+):
+    """The bank debits but its answer is late: 504, not a crash; the same key captures once."""
+    platform.bank.open_account(CARD, balance_cents=10_000)
+    token = await platform.sdk.tokenize(CARD)
+    payment = await platform.sdk.authorize("rides", token, 4_000, key="K1")
+    platform.bank_faults.arm_mode("capture", "lose_reply", seconds=0.5)
+
+    response = await platform.gateway.post(
+        f"/payments/{payment.payment_id}/capture",
+        headers=platform.sdk._headers("K2"),
+        json={"amount_cents": 4_000},
+    )
+
+    assert response.status_code == 504
+    stored = await platform.ledger_store.get_payment(payment.payment_id)
+    assert stored.state is PaymentState.AUTHORIZED  # nothing recorded without the answer
+
+    captured = await platform.sdk.capture(payment.payment_id, 4_000, key="K2")
+
+    assert captured.state is PaymentState.CAPTURED
+    assert platform.bank.account(CARD).balance_cents == 6_000  # debited once
+    await assert_safety(platform)
+
+
 async def test_request_lost_on_the_way_goes_unknown_then_retry_reserves(platform: Platform):
     """The request never reached the bank: UNKNOWN, and the retry reserves for the first time."""
     platform.bank.open_account(CARD, balance_cents=10_000)

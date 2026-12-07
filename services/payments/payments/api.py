@@ -3,6 +3,7 @@
 import os
 from typing import Annotated
 
+import httpx
 from fastapi import FastAPI, Header, HTTPException, Request, Response
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel
@@ -104,6 +105,11 @@ def create_app(
     async def unavailable(_: Request, error: LedgerUnavailableError) -> JSONResponse:
         """The ledger cannot confirm now (election, no quorum): resend with the same key."""
         return JSONResponse({"detail": str(error)}, status_code=503)
+
+    @app.exception_handler(httpx.TimeoutException)
+    async def provider_silent(_: Request, error: httpx.TimeoutException) -> JSONResponse:
+        """The provider gave no answer in time: the outcome is unknown, resend with the same key."""
+        return JSONResponse({"detail": str(error)}, status_code=504)
 
     if faults_enabled:
 
