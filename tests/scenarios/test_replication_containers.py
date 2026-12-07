@@ -49,24 +49,29 @@ async def _captured_on(node: str, payment_ids: list[str]) -> set[str]:
     return {pid for pid in payment_ids if any(r[1] == f"{pid}:capture" for r in rows)}
 
 
-async def test_primary_crash_loses_no_confirmed_write(stack: Stack):
+async def test_primary_crash_loses_no_confirmed_write(stack: Stack, say):
     """Zoom 4: the primary dies; a new one is elected; every confirmed capture is still there."""
     token = await _card(stack)
     merchant = f"m-{uuid.uuid4().hex[:8]}"
     confirmed = [await _ride(stack, token, merchant) for _ in range(20)]
 
+    say(f"{len(confirmed)} capturas confirmadas")
     old = ledger_nodes.primary()
+    say(f"derruba o primário {old} (kill -9)")
     ledger_nodes.control("kill", old)
     new = ledger_nodes.primary(exclude=frozenset({old}))
+    say(f"novo primário eleito: {new}")
 
     assert new != old
     assert await _captured_on(new, confirmed) == set(confirmed)
+    say(f"as {len(confirmed)} capturas confirmadas estão no novo primário")
     stack.sdk._retries = 8  # writes resume once the ledger reconnects to the new primary
     after = await _ride(stack, token, merchant)
     assert await _captured_on(new, [after]) == {after}
+    say("e a plataforma voltou a escrever")
 
 
-async def test_two_replicas_down_still_writes_three_down_refuses(stack: Stack):
+async def test_two_replicas_down_still_writes_three_down_refuses(stack: Stack, say):
     """Zoom 4: with 2 of 5 nodes down the quorum (3) remains; with 3 down writes are refused."""
     token = await _card(stack)
     merchant = f"m-{uuid.uuid4().hex[:8]}"
@@ -76,12 +81,14 @@ async def test_two_replicas_down_still_writes_three_down_refuses(stack: Stack):
     for node in replicas[:2]:
         ledger_nodes.control("stop", node)
     await _ride(stack, token, merchant)
+    say(f"{', '.join(replicas[:2])} fora: 3 de 5 no ar, a escrita confirma")
 
     ledger_nodes.control("stop", replicas[2])
     stack.sdk._retries = 0
     with pytest.raises(httpx.HTTPStatusError) as refused:
         await stack.sdk.authorize(merchant, token, 1_000, key=f"NOQ-{uuid.uuid4().hex}")
     assert refused.value.response.status_code == 503
+    say(f"{replicas[2]} também fora: 2 de 5, a escrita é recusada (503)")
 
 
 async def test_partition_minority_refuses_writes(stack: Stack):
@@ -110,7 +117,7 @@ async def test_partition_minority_refuses_writes(stack: Stack):
     assert mailbox.status_code == 200
 
 
-async def test_primary_order_is_same_on_all_replicas(stack: Stack):
+async def test_primary_order_is_same_on_all_replicas(stack: Stack, say):
     """Zoom 3: 200 concurrent captures; every node has the same entries in the same order.
 
     One payments replica runs its clock 3 hours ahead: the clocks are only
@@ -118,6 +125,7 @@ async def test_primary_order_is_same_on_all_replicas(stack: Stack):
     """
     token = await _card(stack)
     payments_control("POST", "/internal/clock", {"skew_s": 3 * 3600}, replicas=[1])
+    say("uma réplica de payments com o relógio 3 h adiantado; 200 capturas concorrentes")
     try:
         # One merchant per payment: the per-merchant lock does not serialize them,
         # so the 200 captures really race for the log.
@@ -139,5 +147,6 @@ async def test_primary_order_is_same_on_all_replicas(stack: Stack):
     await asyncio.sleep(2)  # let every standby replay
     logs = [await ledger_nodes.entries_on(node) for node in ledger_nodes.NODES]
     assert all(log == logs[0] for log in logs), "replicas disagree on the order"
+    say(f"os 5 nós têm os mesmos {len(logs[0])} lançamentos, na mesma ordem")
     captured = {f"{p.payment_id}:capture" for p in authorized}
     assert len({r[1] for r in logs[0] if r[1] in captured}) == 200

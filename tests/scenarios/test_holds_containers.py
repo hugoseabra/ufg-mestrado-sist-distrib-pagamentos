@@ -33,11 +33,13 @@ async def _expire_holds(stack: Stack) -> None:
     await stack.bank.post("/control/clock", json={"seconds": ttl + 1})
 
 
-async def test_hold_reserves_without_debiting(stack: Stack):
+async def test_hold_reserves_without_debiting(stack: Stack, say):
     """Zoom 2: available = balance - holds; the balance is untouched."""
     card, _, _ = await _authorized(stack)
 
     account = await _account(stack, card)
+    balance, held, free = (account[k] for k in ("balance_cents", "held_cents", "available_cents"))
+    say(f"saldo {balance}, retido {held}, livre {free}")
     assert (account["balance_cents"], account["held_cents"], account["available_cents"]) == (
         10_000,
         4_000,
@@ -45,19 +47,21 @@ async def test_hold_reserves_without_debiting(stack: Stack):
     )
 
 
-async def test_hold_expires_when_app_dies(stack: Stack):
+async def test_hold_expires_when_app_dies(stack: Stack, say):
     """Failure 7: no capture ever comes; the hold expires and the resolver ends it EXPIRED."""
     card, _, payment_id = await _authorized(stack)
     await _expire_holds(stack)
+    say("o aplicativo sumiu; o relógio do banco passou da validade da retenção")
 
     payments_control("POST", "/internal/resolver/run?older_than_s=0", replicas=[1])
 
     payment = await stack.gateway.get(f"/payments/{payment_id}", headers=stack.sdk._headers(None))
     assert payment.json()["state"] == PaymentState.EXPIRED
     assert (await _account(stack, card))["available_cents"] == 10_000
+    say("o resolvedor viu a retenção vencida: EXPIRED, livre 10000 de novo")
 
 
-async def test_capture_after_expiry_is_refused(stack: Stack):
+async def test_capture_after_expiry_is_refused(stack: Stack, say):
     """Failure 9: the capture arrives late; refused, the payment EXPIRED, nothing debited."""
     card, run, payment_id = await _authorized(stack)
     await _expire_holds(stack)
@@ -70,3 +74,4 @@ async def test_capture_after_expiry_is_refused(stack: Stack):
 
     assert response.status_code == 422
     assert (await _account(stack, card))["balance_cents"] == 10_000
+    say(f"captura depois da validade: {response.status_code}, nada debitado")

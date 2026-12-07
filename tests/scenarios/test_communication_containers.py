@@ -28,21 +28,25 @@ async def _account(stack: Stack, card: str) -> dict:
     return (await stack.bank.get(f"/bank/accounts/{card}")).json()
 
 
-async def test_lost_reply_does_not_debit_twice(stack: Stack):
+async def test_lost_reply_does_not_debit_twice(stack: Stack, say):
     """Zoom 1: the capture reply is lost at the gateway; resending K2 gets the stored result."""
     run = uuid.uuid4().hex[:8]
     card, token = await _card(stack)
     payment = await stack.sdk.authorize(f"rides-{run}", token, 4_000, key=f"K1-{run}")
     await stack.gateway.post("/internal/faults", json={"name": "gateway.drop_reply"})
+    say("autorizado; o gateway vai perder a resposta da captura")
 
     captured = await stack.sdk.capture(payment.payment_id, 4_000, key=f"K2-{run}")
 
     assert captured.state is PaymentState.CAPTURED
     assert stack.sdk.attempts == 2
+    attempts = stack.sdk.attempts
+    say(f"o cliente reenviou com a mesma K2: {attempts} tentativas, estado {captured.state}")
     assert (await _account(stack, card))["balance_cents"] == 6_000
+    say("no banco: saldo 6000, um débito só")
 
 
-async def test_bank_timeout_goes_unknown_then_retry_settles(stack: Stack):
+async def test_bank_timeout_goes_unknown_then_retry_settles(stack: Stack, say):
     """Failure 3: the bank reserves but answers late; UNKNOWN, then the same key settles once."""
     run = uuid.uuid4().hex[:8]
     card, token = await _card(stack)
@@ -50,20 +54,24 @@ async def test_bank_timeout_goes_unknown_then_retry_settles(stack: Stack):
         "/control/faults", json={"operation": "authorize", "mode": "lose_reply", "seconds": 3}
     )
 
+    say("o banco reserva, mas a resposta chega depois do prazo")
     first = await stack.sdk.authorize(f"rides-{run}", token, 4_000, key=f"K1-{run}")
     assert first.state is PaymentState.UNKNOWN
+    say(f"sem resposta: estado {first.state}, nada presumido")
 
     settled = await stack.sdk.authorize(f"rides-{run}", token, 4_000, key=f"K1-{run}")
 
     assert settled.state is PaymentState.AUTHORIZED
     assert (await _account(stack, card))["available_cents"] == 6_000
+    say(f"repetiu com a mesma chave: {settled.state}, uma retenção só (livre 6000)")
 
 
-async def test_crash_after_bank_approval_is_settled_by_resolver(stack: Stack):
+async def test_crash_after_bank_approval_is_settled_by_resolver(stack: Stack, say):
     """Failure 2: a payments replica dies between bank and ledger; the resolver finishes."""
     run = uuid.uuid4().hex[:8]
     card, token = await _card(stack)
     payments_control("POST", "/internal/faults", {"name": AFTER_BANK_AUTHORIZE})
+    say("ponto de parada armado: payments cai depois de o banco aprovar")
     try:
         response = await stack.gateway.post(
             "/payments",
@@ -72,6 +80,8 @@ async def test_crash_after_bank_approval_is_settled_by_resolver(stack: Stack):
         )
         assert response.status_code >= 500
         assert (await _account(stack, card))["available_cents"] == 6_000
+        status = response.status_code
+        say(f"payments caiu ({status}); o banco reservou, o livro-razão ficou PENDING")
     finally:
         payments_control("DELETE", "/internal/faults")
 
@@ -85,3 +95,4 @@ async def test_crash_after_bank_approval_is_settled_by_resolver(stack: Stack):
     )
     assert payment.json()["state"] == "AUTHORIZED"
     assert (await _account(stack, card))["available_cents"] == 6_000
+    say("o resolvedor perguntou ao banco pela chave: AUTHORIZED, a mesma retenção")

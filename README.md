@@ -6,6 +6,8 @@ Os conceitos seguem o livro *Distributed Systems*, 4ª ed., de van Steen e Tanen
 
 As três perguntas da capa viram invariantes conferidos depois de cada cenário: **foi pago** (todo pagamento chega a um estado final), **uma vez só** (nenhuma chave de idempotência tem dois efeitos; débitos = créditos) e **todos concordam** (as cinco réplicas do livro-razão têm os mesmos lançamentos, na mesma ordem).
 
+> **Evidências:** capturas de execuções reais (viagem, queda do primário, quórum, respostas perdidas, retenção, conciliação, rastro no Jaeger, fórmula de R) e a história de como os testes são feitos estão em [EVIDENCIES.md](EVIDENCIES.md).
+
 ## Situação
 
 As oito fases do plano estão implementadas.
@@ -78,6 +80,7 @@ Casos de borda (todos com teste): mesma chave com corpo diferente, requisições
 
 ## Documentos
 
+- Evidências e como os testes são feitos: [EVIDENCIES.md](EVIDENCIES.md)
 - Desenho aprovado: [docs/superpowers/specs/2026-12-07-sistema-de-pagamentos-design.md](docs/superpowers/specs/2026-12-07-sistema-de-pagamentos-design.md)
 - Plano de cada fase, com as decisões tomadas na execução: [docs/superpowers/plans/](docs/superpowers/plans/)
 - Como rodar: [docs/como-rodar.md](docs/como-rodar.md)

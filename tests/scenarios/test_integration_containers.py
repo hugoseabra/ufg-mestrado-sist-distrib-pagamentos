@@ -38,7 +38,7 @@ async def _pay(stack: Stack, token: str, key: str, method: str = "card") -> http
     )
 
 
-async def test_local_method_provider_down_routes_to_backup(stack: Stack):
+async def test_local_method_provider_down_routes_to_backup(stack: Stack, say):
     """Failure 10: the transfer provider is down; the reserve provider takes and confirms it."""
     token = await _token(stack)
     key = f"T-{uuid.uuid4().hex}"
@@ -48,6 +48,7 @@ async def test_local_method_provider_down_routes_to_backup(stack: Stack):
     finally:
         await stack.bank.post("/control/providers/transfer/up")
     assert accepted.json()["state"] == PaymentState.UNKNOWN
+    say("provedor 'transfer' fora do ar; pagamento aceito pelo reserva, aguardando o aviso")
 
     await stack.bank.post(f"/control/transfers/{key}/confirm", json={"approve": True, "times": 2})
 
@@ -60,6 +61,8 @@ async def test_local_method_provider_down_routes_to_backup(stack: Stack):
 
     payment = await eventually(authorized, timeout_s=15)
     assert payment["provider_reference"].startswith("transfer-backup|")
+    provider = payment["provider_reference"].split("|")[0]
+    say(f"aviso assinado chegou (duas vezes, um efeito): {payment['state']} via {provider}")
 
 
 async def test_breaker_opens_when_the_card_provider_keeps_failing(stack: Stack):
@@ -77,7 +80,7 @@ async def test_breaker_opens_when_the_card_provider_keeps_failing(stack: Stack):
         await stack.bank.post("/control/providers/bank/up")
 
 
-async def test_three_planted_divergences_are_found(stack: Stack):
+async def test_three_planted_divergences_are_found(stack: Stack, say):
     """Reconciliation finds a missing row, a different amount and a foreign row."""
     token = await _token(stack)
     run = uuid.uuid4().hex[:8]
@@ -98,4 +101,7 @@ async def test_three_planted_divergences_are_found(stack: Stack):
         report = (await reconciliation.post(f"/reconciliation/day-{run}")).json()
 
     found = {(d["kind"], d["key"]) for d in report["divergences"]}
+    for d in report["divergences"]:
+        if run in d["key"]:
+            say(f"divergência {d['kind']}: {d['key']} -> compensação {d['compensation']}")
     assert {("missing_there", keys[0]), ("amount", keys[1]), ("missing_here", f"X-{run}")} <= found

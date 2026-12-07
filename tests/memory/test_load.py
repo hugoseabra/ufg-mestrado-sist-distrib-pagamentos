@@ -29,6 +29,10 @@ async def test_response_time_follows_the_formula(utilization: float, requests: i
 
     result = await run_load(server.serve, rate_per_s=utilization / S, requests=requests, seed=11)
 
+    measured, expected = result.mean_s * 1000, _formula(utilization) * 1000
+    print(
+        f"\n  -> U = {utilization}: R medido {measured:.2f} ms, fórmula S/(1-U) = {expected:.2f} ms"
+    )
     assert result.mean_s == pytest.approx(_formula(utilization), rel=0.25)
 
 
@@ -41,5 +45,9 @@ async def test_doubling_the_replicas_lowers_utilization():
     alone = await run_load(one.serve, rate_per_s=0.9 / S, requests=5_000, seed=11)
     shared = await run_load(lambda: next(turn).serve(), rate_per_s=0.9 / S, requests=5_000, seed=11)
 
+    print(
+        f"\n  -> 1 réplica a U = 0,9: R {alone.mean_s * 1000:.2f} ms;"
+        f" 2 réplicas (U = 0,45 cada): R {shared.mean_s * 1000:.2f} ms"
+    )
     assert shared.mean_s == pytest.approx(_formula(0.45), rel=0.25)
     assert shared.mean_s < alone.mean_s / 3
