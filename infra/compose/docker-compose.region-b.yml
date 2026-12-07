@@ -168,6 +168,8 @@ services:
     environment:
       BANK_DB: /data/bank.db
       FAULTS_ENABLED: "1"
+    # /data does not exist in the image: without a volume SQLite cannot create the file.
+    volumes: ["bank-data-b:/data"]
     ports: ["8190:8000"]
 
   payments-b:
@@ -213,3 +215,6 @@ services:
     networks: [default, region_b]
     environment:
       REGION_GATEWAYS: '{"b": "http://gateway-b:8000"}'
+
+volumes:
+  bank-data-b:
