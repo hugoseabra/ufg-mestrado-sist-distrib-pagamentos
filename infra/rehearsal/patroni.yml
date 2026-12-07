@@ -10,12 +10,14 @@ bootstrap:
     ttl: 10
     loop_wait: 2
     retry_timeout: 5
-    # Quorum commit: the primary waits for 2 of the 4 standbys (3 of 5 copies).
-    synchronous_mode: quorum
-    synchronous_node_count: 2
-    # Strict: with fewer than 2 standbys left, writes wait instead of
-    # silently dropping to asynchronous replication.
-    synchronous_mode_strict: true
+    # Fixed quorum, as D5/D6 state it: every commit waits for 2 of the 4
+    # standbys, so a confirmed write is on 3 of 5 copies; with fewer than 2
+    # standbys up, commits wait instead of confirming. Patroni's adaptive
+    # "quorum" mode was measured to lower the requirement as nodes leave
+    # (ANY 1 with 3 nodes down), so the requirement is set in PostgreSQL itself.
+    synchronous_mode: "off"
+    # Only the most advanced replica may be promoted: no confirmed write is lost.
+    maximum_lag_on_failover: 0
     postgresql:
       use_pg_rewind: true
       parameters:
@@ -23,6 +25,8 @@ bootstrap:
         hot_standby: "on"
         max_wal_senders: 10
         max_replication_slots: 10
+        synchronous_commit: "on"
+        synchronous_standby_names: "ANY 2 (*)"
   initdb:
     - encoding: UTF8
     - data-checksums

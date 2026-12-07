@@ -5,6 +5,8 @@ Patroni REST port ``8010+N``. Reused by phase 5.
 """
 
 import asyncio
+import os
+import shlex
 import subprocess
 import time
 
@@ -50,9 +52,16 @@ def primary_dsn() -> str:
     return dsn(primary())
 
 
+# Command that stops, starts or kills one node. Default: its container. Set
+# REHEARSAL_NODE_CMD (for example "bash ctl.sh {action} {node}") to drive nodes
+# running outside Docker.
+NODE_CMD = os.environ.get("REHEARSAL_NODE_CMD", "docker {action} rehearsal-{node}")
+
+
 def docker(action: str, node: str) -> None:
-    """Stop, start or kill the container of one node."""
-    subprocess.run(["docker", action, f"rehearsal-{node}"], check=True, capture_output=True)
+    """Stop, start or kill one node."""
+    command = shlex.split(NODE_CMD.format(action=action, node=node))
+    subprocess.run(command, check=True, capture_output=True)
 
 
 def wait_streaming(nodes: list[str], timeout_s: float = 60.0) -> None:

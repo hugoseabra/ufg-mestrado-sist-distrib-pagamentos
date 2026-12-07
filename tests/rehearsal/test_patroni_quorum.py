@@ -20,15 +20,25 @@ TABLE = "rehearsal_writes"
 
 @pytest.fixture(autouse=True)
 def all_nodes_back() -> Iterator[None]:
-    """Skip without the group; start every node again after the test."""
-    try:
-        httpx.get(f"{rest_url('pg1')}/health", timeout=2)
-    except httpx.HTTPError:
+    """Skip without the group; every test starts and ends with the five nodes up."""
+    if not any(_answers(node) for node in NODES):
         pytest.skip("Patroni group not running: use `make rehearsal`")
+    for node in NODES:
+        docker("start", node)
+    wait_streaming(NODES)
     yield
     for node in NODES:
         docker("start", node)
     wait_streaming(NODES)
+
+
+def _answers(node: str) -> bool:
+    """Whether the node's Patroni REST API answers at all."""
+    try:
+        httpx.get(f"{rest_url(node)}/health", timeout=2)
+    except httpx.HTTPError:
+        return False
+    return True
 
 
 async def _primary_conn() -> asyncpg.Connection:
