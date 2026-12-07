@@ -13,7 +13,12 @@ import pytest
 
 from ledger.memory_or_pg import open_store
 from paycore.contracts import Direction, NewPayment, Posting
-from paycore.errors import InvalidTransitionError, UnbalancedTransactionError
+from paycore.errors import (
+    IdempotencyConflictError,
+    InvalidTransitionError,
+    NotFoundError,
+    UnbalancedTransactionError,
+)
 from paycore.states import PaymentState
 
 pytestmark = pytest.mark.anyio
@@ -30,6 +35,7 @@ def _payment() -> NewPayment:
         merchant_id="rides",
         card_token="tok_test",
         amount_cents=4_000,
+        request_hash="h4000",
     )
 
 
@@ -89,7 +95,9 @@ async def test_invalid_transition_leaves_ledger_unchanged(store):
     await store.create_pending(payment)
 
     with pytest.raises(InvalidTransitionError):
-        await store.transition(payment.payment_id, PaymentState.CAPTURED, "K2", None, _postings())
+        await store.transition(
+            payment.payment_id, PaymentState.CAPTURED, f"K2_{payment.payment_id}", None, _postings()
+        )
 
     assert (await store.get_payment(payment.payment_id)).state is PaymentState.PENDING
     assert await _entries_of(store, payment.payment_id) == []
@@ -99,11 +107,17 @@ async def test_unbalanced_postings_rejected_nothing_written(store):
     """Debits differ from credits: the state does not change and nothing is posted."""
     payment = _payment()
     await store.create_pending(payment)
-    await store.transition(payment.payment_id, PaymentState.AUTHORIZED, "K1", "hold_1", [])
+    await store.transition(
+        payment.payment_id, PaymentState.AUTHORIZED, payment.idempotency_key, "hold_1", []
+    )
 
     with pytest.raises(UnbalancedTransactionError):
         await store.transition(
-            payment.payment_id, PaymentState.CAPTURED, "K2", None, _postings(credit=3_999)
+            payment.payment_id,
+            PaymentState.CAPTURED,
+            f"K2_{payment.payment_id}",
+            None,
+            _postings(credit=3_999),
         )
 
     assert (await store.get_payment(payment.payment_id)).state is PaymentState.AUTHORIZED
@@ -114,9 +128,13 @@ async def test_captured_posts_two_entries_in_order(store):
     """A capture appends the debit and then the credit, in log order."""
     payment = _payment()
     await store.create_pending(payment)
-    await store.transition(payment.payment_id, PaymentState.AUTHORIZED, "K1", "hold_1", [])
+    await store.transition(
+        payment.payment_id, PaymentState.AUTHORIZED, payment.idempotency_key, "hold_1", []
+    )
 
-    await store.transition(payment.payment_id, PaymentState.CAPTURED, "K2", None, _postings())
+    await store.transition(
+        payment.payment_id, PaymentState.CAPTURED, f"K2_{payment.payment_id}", None, _postings()
+    )
 
     assert await _entries_of(store, payment.payment_id) == [
         ("clearing:bank", Direction.DEBIT, 4_000),
@@ -131,8 +149,12 @@ async def test_update_entries_refused(store):
     """The database itself refuses to edit or delete a posted entry."""
     payment = _payment()
     await store.create_pending(payment)
-    await store.transition(payment.payment_id, PaymentState.AUTHORIZED, "K1", "hold_1", [])
-    await store.transition(payment.payment_id, PaymentState.CAPTURED, "K2", None, _postings())
+    await store.transition(
+        payment.payment_id, PaymentState.AUTHORIZED, payment.idempotency_key, "hold_1", []
+    )
+    await store.transition(
+        payment.payment_id, PaymentState.CAPTURED, f"K2_{payment.payment_id}", None, _postings()
+    )
 
     conn = await asyncpg.connect(DSN)
     try:
@@ -171,13 +193,15 @@ async def test_state_survives_reconnect(store):
     """The ledger restarts between authorize and capture: the capture still works."""
     payment = _payment()
     await store.create_pending(payment)
-    await store.transition(payment.payment_id, PaymentState.AUTHORIZED, "K1", "hold_1", [])
+    await store.transition(
+        payment.payment_id, PaymentState.AUTHORIZED, payment.idempotency_key, "hold_1", []
+    )
     await store.close()
 
     reopened = await open_store("postgres", DSN)
     try:
         view = await reopened.transition(
-            payment.payment_id, PaymentState.CAPTURED, "K2", None, _postings()
+            payment.payment_id, PaymentState.CAPTURED, f"K2_{payment.payment_id}", None, _postings()
         )
         assert view.state is PaymentState.CAPTURED
     finally:
@@ -187,3 +211,107 @@ async def test_state_survives_reconnect(store):
 
 async def _noop() -> None:
     """Stand-in for a close already done."""
+
+
+def _same(payment: NewPayment, **changes) -> NewPayment:
+    """The same request again, optionally with some fields changed."""
+    return payment.model_copy(update=changes)
+
+
+async def test_same_key_same_request_returns_existing(store):
+    """A repeated creation with its key returns the payment already recorded."""
+    payment = _payment()
+    first = await store.create_pending(payment)
+    await store.transition(
+        payment.payment_id, PaymentState.AUTHORIZED, payment.idempotency_key, "h", []
+    )
+
+    again = await store.create_pending(_same(payment))
+
+    assert again.payment_id == first.payment_id
+    assert again.state is PaymentState.AUTHORIZED
+
+
+async def test_same_key_different_request_conflicts(store):
+    """The same key with a different body is refused; nothing is created."""
+    payment = _payment()
+    await store.create_pending(payment)
+
+    with pytest.raises(IdempotencyConflictError):
+        await store.create_pending(
+            _same(payment, payment_id="pay_other", amount_cents=9_999, request_hash="other")
+        )
+
+    with pytest.raises(NotFoundError):
+        await store.get_payment("pay_other")
+
+
+async def test_repeated_transition_with_same_key_posts_once(store):
+    """A capture repeated with its key returns the stored state and posts nothing new."""
+    payment = _payment()
+    await store.create_pending(payment)
+    await store.transition(
+        payment.payment_id, PaymentState.AUTHORIZED, payment.idempotency_key, "h", []
+    )
+    key = f"K2_{payment.payment_id}"
+
+    first = await store.transition(
+        payment.payment_id, PaymentState.CAPTURED, key, None, _postings()
+    )
+    again = await store.transition(
+        payment.payment_id, PaymentState.CAPTURED, key, None, _postings()
+    )
+
+    assert first == again
+    assert len(await _entries_of(store, payment.payment_id)) == 2
+
+
+async def test_second_capture_with_another_key_refused(store):
+    """A payment already captured refuses a capture that carries a new key."""
+    payment = _payment()
+    await store.create_pending(payment)
+    await store.transition(
+        payment.payment_id, PaymentState.AUTHORIZED, payment.idempotency_key, "h", []
+    )
+    await store.transition(
+        payment.payment_id, PaymentState.CAPTURED, f"K2_{payment.payment_id}", None, _postings()
+    )
+
+    with pytest.raises(InvalidTransitionError):
+        await store.transition(
+            payment.payment_id, PaymentState.CAPTURED, f"K3_{payment.payment_id}", None, _postings()
+        )
+
+    assert len(await _entries_of(store, payment.payment_id)) == 2
+
+
+async def test_authorize_key_cannot_be_reused_to_capture(store):
+    """A key belongs to one operation: the authorization key cannot capture."""
+    payment = _payment()
+    await store.create_pending(payment)
+    await store.transition(
+        payment.payment_id, PaymentState.AUTHORIZED, payment.idempotency_key, "h", []
+    )
+
+    with pytest.raises(IdempotencyConflictError):
+        await store.transition(
+            payment.payment_id, PaymentState.CAPTURED, payment.idempotency_key, None, _postings()
+        )
+
+
+async def test_stuck_lists_old_pending_and_unknown(store):
+    """The resolver's query: PENDING and UNKNOWN payments older than a threshold."""
+    pending, unknown, done = _payment(), _payment(), _payment()
+    for p in (pending, unknown, done):
+        await store.create_pending(p)
+    await store.transition(
+        unknown.payment_id, PaymentState.UNKNOWN, unknown.idempotency_key, None, []
+    )
+    await store.transition(done.payment_id, PaymentState.AUTHORIZED, done.idempotency_key, "h", [])
+
+    stuck = {s.payment_id: s.idempotency_key for s in await store.stuck(older_than_s=0)}
+
+    assert stuck[pending.payment_id] == pending.idempotency_key
+    assert stuck[unknown.payment_id] == unknown.idempotency_key
+    assert done.payment_id not in stuck
+    assert pending.payment_id not in {s.payment_id for s in await store.stuck(older_than_s=3600)}

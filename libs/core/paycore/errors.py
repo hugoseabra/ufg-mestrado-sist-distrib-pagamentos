@@ -19,3 +19,7 @@ class NotFoundError(PaymentError):
 
 class ProviderDeclinedError(PaymentError):
     """The external provider answered and refused the operation."""
+
+
+class IdempotencyConflictError(PaymentError):
+    """A key already used for a different request or a different operation (D4)."""

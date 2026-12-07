@@ -2,10 +2,16 @@
 
 from typing import Annotated
 
-from fastapi import FastAPI, Header, HTTPException
+from fastapi import FastAPI, Header, HTTPException, Response
 
 from paycore.contracts import AuthorizeRequest, CaptureRequest, PaymentView
-from paycore.errors import InvalidTransitionError, NotFoundError, ProviderDeclinedError
+from paycore.errors import (
+    IdempotencyConflictError,
+    InvalidTransitionError,
+    NotFoundError,
+    ProviderDeclinedError,
+)
+from paycore.states import PaymentState
 from payments.orchestrator import PaymentOrchestrator
 
 IdempotencyKey = Annotated[str, Header(alias="Idempotency-Key")]
@@ -21,9 +27,17 @@ def create_app(orchestrator: PaymentOrchestrator) -> FastAPI:
         return {"status": "ok"}
 
     @app.post("/payments", status_code=201)
-    async def authorize(request: AuthorizeRequest, idempotency_key: IdempotencyKey) -> PaymentView:
-        """Reserve an amount on a card."""
-        return await orchestrator.authorize(request, idempotency_key)
+    async def authorize(
+        request: AuthorizeRequest, idempotency_key: IdempotencyKey, response: Response
+    ) -> PaymentView:
+        """Reserve an amount on a card; UNKNOWN answers 202 (outcome still open)."""
+        try:
+            view = await orchestrator.authorize(request, idempotency_key)
+        except IdempotencyConflictError as error:
+            raise HTTPException(status_code=409, detail=str(error)) from error
+        if view.state is PaymentState.UNKNOWN:
+            response.status_code = 202
+        return view
 
     @app.post("/payments/{payment_id}/capture")
     async def capture(
@@ -34,7 +48,7 @@ def create_app(orchestrator: PaymentOrchestrator) -> FastAPI:
             return await orchestrator.capture(payment_id, request.amount_cents, idempotency_key)
         except NotFoundError as error:
             raise HTTPException(status_code=404, detail=str(error)) from error
-        except InvalidTransitionError as error:
+        except (InvalidTransitionError, IdempotencyConflictError) as error:
             raise HTTPException(status_code=409, detail=str(error)) from error
         except ProviderDeclinedError as error:
             raise HTTPException(status_code=422, detail=str(error)) from error

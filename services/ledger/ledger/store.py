@@ -1,13 +1,33 @@
 """In-memory ledger store.
 
-Holds the same data the PostgreSQL schema will hold (payments, entries,
+Holds the same data the PostgreSQL schema holds (payments, entries,
 idempotency keys) and enforces the same rules, so the service code above it
 does not change when the adapter does.
 """
 
-from paycore.contracts import Direction, Entry, NewPayment, PaymentView, Posting
-from paycore.errors import NotFoundError, UnbalancedTransactionError
+import time
+from dataclasses import dataclass
+
+from paycore.contracts import (
+    Direction,
+    Entry,
+    NewPayment,
+    PaymentView,
+    Posting,
+    StuckPayment,
+    operation_of,
+)
+from paycore.errors import IdempotencyConflictError, NotFoundError, UnbalancedTransactionError
 from paycore.states import PaymentState, assert_transition
+
+
+@dataclass(frozen=True)
+class _KeyRecord:
+    """What one idempotency key was used for."""
+
+    payment_id: str
+    operation: str
+    request_hash: str | None
 
 
 class InMemoryLedgerStore:
@@ -17,7 +37,9 @@ class InMemoryLedgerStore:
         """Start with an empty ledger."""
         self._entries: list[Entry] = []
         self._payments: dict[str, PaymentView] = {}
-        self._transaction_by_key: dict[str, str] = {}
+        self._keys: dict[str, _KeyRecord] = {}
+        self._authorize_key: dict[str, str] = {}
+        self._updated_at: dict[str, float] = {}
 
     def post_transaction(self, transaction_id: str, postings: list[Posting]) -> list[Entry]:
         """Append one balanced transaction and return the entries written.
@@ -25,10 +47,7 @@ class InMemoryLedgerStore:
         Raises:
             UnbalancedTransactionError: debits and credits differ; nothing is written.
         """
-        debits = sum(p.amount_cents for p in postings if p.direction is Direction.DEBIT)
-        credits = sum(p.amount_cents for p in postings if p.direction is Direction.CREDIT)
-        if debits != credits:
-            raise UnbalancedTransactionError(f"debits {debits} != credits {credits}")
+        _check_balanced(postings)
         first_seq = len(self._entries) + 1
         written = [
             Entry(seq=first_seq + offset, transaction_id=transaction_id, **posting.model_dump())
@@ -42,10 +61,26 @@ class InMemoryLedgerStore:
         return list(self._entries)
 
     async def create_pending(self, payment: NewPayment) -> PaymentView:
-        """Record a payment as PENDING together with its idempotency key."""
-        view = PaymentView(state=PaymentState.PENDING, **payment.model_dump())
+        """Record a payment as PENDING with its key; a repeated key returns what exists.
+
+        Raises:
+            IdempotencyConflictError: the key was used for a different request.
+        """
+        record = self._keys.get(payment.idempotency_key)
+        if record is not None:
+            if record.operation != "authorize" or record.request_hash != payment.request_hash:
+                raise IdempotencyConflictError(f"key {payment.idempotency_key} already used")
+            return self._payments[record.payment_id]
+        view = PaymentView(
+            state=PaymentState.PENDING,
+            **payment.model_dump(exclude={"idempotency_key", "request_hash"}),
+        )
         self._payments[payment.payment_id] = view
-        self._transaction_by_key[payment.idempotency_key] = payment.payment_id
+        self._keys[payment.idempotency_key] = _KeyRecord(
+            payment.payment_id, "authorize", payment.request_hash
+        )
+        self._authorize_key[payment.payment_id] = payment.idempotency_key
+        self._updated_at[payment.payment_id] = time.monotonic()
         return view
 
     async def get_payment(self, payment_id: str) -> PaymentView:
@@ -62,19 +97,32 @@ class InMemoryLedgerStore:
         idempotency_key: str,
         provider_reference: str | None,
         postings: list[Posting],
+        request_hash: str | None = None,
     ) -> PaymentView:
         """Move a payment to ``target`` and append its entries as one unit.
 
-        The state change, the entries and the idempotency key are applied
-        together: a refused transition or an unbalanced transaction leaves the
-        ledger exactly as it was.
+        A transition repeated with the key that made it returns the stored
+        state and writes nothing. A refused transition or an unbalanced
+        transaction leaves the ledger exactly as it was.
         """
         current = await self.get_payment(payment_id)
+        operation = operation_of(target)
+        record = self._keys.get(idempotency_key)
+        if record is not None:
+            if record.payment_id != payment_id or record.operation != operation:
+                raise IdempotencyConflictError(
+                    f"key {idempotency_key} belongs to another operation"
+                )
+            if request_hash is not None and record.request_hash not in (None, request_hash):
+                raise IdempotencyConflictError(f"key {idempotency_key} already used")
+            if current.state is target:
+                return current
         assert_transition(current.state, target)
-        transaction_id = f"{payment_id}:{target}"
+        _check_balanced(postings)
         if postings:
-            self.post_transaction(transaction_id, postings)
-        self._transaction_by_key[idempotency_key] = transaction_id
+            self.post_transaction(f"{payment_id}:{operation}", postings)
+        if record is None:
+            self._keys[idempotency_key] = _KeyRecord(payment_id, operation, request_hash)
         updated = current.model_copy(
             update={
                 "state": target,
@@ -82,12 +130,37 @@ class InMemoryLedgerStore:
             }
         )
         self._payments[payment_id] = updated
+        self._updated_at[payment_id] = time.monotonic()
         return updated
 
     async def transactions_by_key(self) -> dict[str, str]:
-        """Return the transaction recorded for each idempotency key."""
-        return dict(self._transaction_by_key)
+        """Return the transaction each idempotency key stands for."""
+        return {key: f"{r.payment_id}:{r.operation}" for key, r in self._keys.items()}
 
     async def payments(self) -> list[PaymentView]:
         """Return every payment."""
         return list(self._payments.values())
+
+    async def stuck(self, older_than_s: float) -> list[StuckPayment]:
+        """Return PENDING and UNKNOWN payments untouched for more than ``older_than_s``."""
+        now = time.monotonic()
+        return [
+            StuckPayment(
+                payment_id=view.payment_id,
+                idempotency_key=self._authorize_key[view.payment_id],
+                state=view.state,
+                card_token=view.card_token,
+                amount_cents=view.amount_cents,
+            )
+            for view in self._payments.values()
+            if view.state in (PaymentState.PENDING, PaymentState.UNKNOWN)
+            and now - self._updated_at[view.payment_id] >= older_than_s
+        ]
+
+
+def _check_balanced(postings: list[Posting]) -> None:
+    """Raise :class:`UnbalancedTransactionError` when debits differ from credits."""
+    debits = sum(p.amount_cents for p in postings if p.direction is Direction.DEBIT)
+    credits = sum(p.amount_cents for p in postings if p.direction is Direction.CREDIT)
+    if debits != credits:
+        raise UnbalancedTransactionError(f"debits {debits} != credits {credits}")

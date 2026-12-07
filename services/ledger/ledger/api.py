@@ -3,8 +3,23 @@
 from fastapi import FastAPI, HTTPException
 
 from ledger.ports import LedgerStore
-from paycore.contracts import NewPayment, PaymentView, TransitionRequest
-from paycore.errors import InvalidTransitionError, NotFoundError, UnbalancedTransactionError
+from paycore.contracts import NewPayment, PaymentView, StuckPayment, TransitionRequest
+from paycore.errors import (
+    IdempotencyConflictError,
+    InvalidTransitionError,
+    NotFoundError,
+    UnbalancedTransactionError,
+)
+
+
+def _conflict(error: Exception) -> HTTPException:
+    """409 whose detail tells the caller which rule refused the request."""
+    code = {
+        IdempotencyConflictError: "idempotency_conflict",
+        InvalidTransitionError: "invalid_transition",
+        UnbalancedTransactionError: "unbalanced_transaction",
+    }[type(error)]
+    return HTTPException(status_code=409, detail={"code": code, "message": str(error)})
 
 
 def create_app(store: LedgerStore) -> FastAPI:
@@ -18,8 +33,16 @@ def create_app(store: LedgerStore) -> FastAPI:
 
     @app.post("/payments", status_code=201)
     async def create_pending(payment: NewPayment) -> PaymentView:
-        """Record a payment as PENDING before any external call is made."""
-        return await store.create_pending(payment)
+        """Record a payment as PENDING before any external call; a repeated key returns it."""
+        try:
+            return await store.create_pending(payment)
+        except IdempotencyConflictError as error:
+            raise _conflict(error) from error
+
+    @app.get("/payments/stuck")
+    async def stuck(older_than_s: float = 30.0) -> list[StuckPayment]:
+        """PENDING and UNKNOWN payments the resolver should settle."""
+        return await store.stuck(older_than_s)
 
     @app.get("/payments/{payment_id}")
     async def get_payment(payment_id: str) -> PaymentView:
@@ -39,10 +62,15 @@ def create_app(store: LedgerStore) -> FastAPI:
                 request.idempotency_key,
                 request.provider_reference,
                 request.postings,
+                request.request_hash,
             )
         except NotFoundError as error:
             raise HTTPException(status_code=404, detail=str(error)) from error
-        except (InvalidTransitionError, UnbalancedTransactionError) as error:
-            raise HTTPException(status_code=409, detail=str(error)) from error
+        except (
+            IdempotencyConflictError,
+            InvalidTransitionError,
+            UnbalancedTransactionError,
+        ) as error:
+            raise _conflict(error) from error
 
     return app

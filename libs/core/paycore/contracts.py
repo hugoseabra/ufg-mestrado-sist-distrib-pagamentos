@@ -55,6 +55,7 @@ class NewPayment(AuthorizeRequest):
 
     payment_id: str
     idempotency_key: str
+    request_hash: str = ""
 
 
 class TransitionRequest(BaseModel):
@@ -64,6 +65,7 @@ class TransitionRequest(BaseModel):
     idempotency_key: str
     provider_reference: str | None = None
     postings: list[Posting] = []
+    request_hash: str | None = None
 
 
 class PaymentView(BaseModel):
@@ -84,3 +86,23 @@ class ProviderResult(BaseModel):
     approved: bool
     reference: str | None = None
     reason: str | None = None
+
+
+class StuckPayment(BaseModel):
+    """A payment left PENDING or UNKNOWN, with what the resolver needs to settle it."""
+
+    payment_id: str
+    idempotency_key: str
+    state: PaymentState
+    card_token: str
+    amount_cents: int
+
+
+def operation_of(target: PaymentState) -> str:
+    """Name the operation a state change belongs to; a key serves one operation only."""
+    return {
+        PaymentState.CAPTURED: "capture",
+        PaymentState.RELEASED: "release",
+        PaymentState.EXPIRED: "expire",
+        PaymentState.REFUNDED: "refund",
+    }.get(target, "authorize")

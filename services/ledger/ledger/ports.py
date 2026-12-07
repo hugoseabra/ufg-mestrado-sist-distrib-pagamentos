@@ -6,7 +6,7 @@ PostgreSQL behind it.
 
 from typing import Protocol
 
-from paycore.contracts import Entry, NewPayment, PaymentView, Posting
+from paycore.contracts import Entry, NewPayment, PaymentView, Posting, StuckPayment
 from paycore.states import PaymentState
 
 
@@ -28,6 +28,7 @@ class LedgerStore(Protocol):
         idempotency_key: str,
         provider_reference: str | None,
         postings: list[Posting],
+        request_hash: str | None = None,
     ) -> PaymentView:
         """Move a payment to ``target`` and append its entries as one unit."""
         ...
@@ -42,4 +43,8 @@ class LedgerStore(Protocol):
 
     async def payments(self) -> list[PaymentView]:
         """Return every payment."""
+        ...
+
+    async def stuck(self, older_than_s: float) -> list[StuckPayment]:
+        """Return PENDING and UNKNOWN payments untouched for more than ``older_than_s``."""
         ...

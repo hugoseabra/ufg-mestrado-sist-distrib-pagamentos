@@ -6,7 +6,7 @@ adapter behind each one (policy separated from mechanism).
 
 from typing import Protocol
 
-from paycore.contracts import NewPayment, PaymentView, Posting, ProviderResult
+from paycore.contracts import NewPayment, PaymentView, Posting, ProviderResult, StuckPayment
 from paycore.states import PaymentState
 
 
@@ -28,8 +28,13 @@ class LedgerPort(Protocol):
         idempotency_key: str,
         provider_reference: str | None = None,
         postings: list[Posting] | None = None,
+        request_hash: str | None = None,
     ) -> PaymentView:
         """Move a payment to ``target`` and append its entries as one unit."""
+        ...
+
+    async def stuck(self, older_than_s: float) -> list[StuckPayment]:
+        """Return PENDING and UNKNOWN payments untouched for more than ``older_than_s``."""
         ...
 
 

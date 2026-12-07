@@ -10,11 +10,19 @@ from typing import Self
 
 import asyncpg
 
-from paycore.contracts import Direction, Entry, NewPayment, PaymentView, Posting
-from paycore.errors import NotFoundError, UnbalancedTransactionError
+from paycore.contracts import (
+    Direction,
+    Entry,
+    NewPayment,
+    PaymentView,
+    Posting,
+    StuckPayment,
+    operation_of,
+)
+from paycore.errors import IdempotencyConflictError, NotFoundError, UnbalancedTransactionError
 from paycore.states import PaymentState, assert_transition
 
-_MIGRATIONS = ["001_init.sql"]
+_MIGRATIONS = ["001_init.sql", "002_idempotency.sql"]
 
 
 def _view(row: asyncpg.Record) -> PaymentView:
@@ -64,21 +72,51 @@ class PostgresLedgerStore:
                 await conn.execute("INSERT INTO schema_migrations VALUES ($1)", name)
 
     async def create_pending(self, payment: NewPayment) -> PaymentView:
-        """Record a payment as PENDING together with its idempotency key."""
+        """Record a payment as PENDING with its key; a repeated key returns what exists.
+
+        Two requests racing with the same key both reach the primary key of
+        ``idempotency_keys``: one inserts, the other reads what the first wrote.
+
+        Raises:
+            IdempotencyConflictError: the key was used for a different request.
+        """
         async with self._pool.acquire() as conn, conn.transaction():
+            claimed = await conn.fetchval(
+                "INSERT INTO idempotency_keys (key, transaction_id, operation, request_hash)"
+                " VALUES ($1, $2, 'authorize', $3) ON CONFLICT (key) DO NOTHING RETURNING key",
+                payment.idempotency_key,
+                f"{payment.payment_id}:authorize",
+                payment.request_hash,
+            )
+            if claimed is None:
+                record = await conn.fetchrow(
+                    "SELECT payment_id, operation, request_hash FROM idempotency_keys"
+                    " WHERE key = $1",
+                    payment.idempotency_key,
+                )
+                if (
+                    record["operation"] != "authorize"
+                    or record["request_hash"] != payment.request_hash
+                    or record["payment_id"] is None
+                ):
+                    raise IdempotencyConflictError(f"key {payment.idempotency_key} already used")
+                row = await conn.fetchrow(
+                    "SELECT * FROM payments WHERE payment_id = $1", record["payment_id"]
+                )
+                return _view(row)
             row = await conn.fetchrow(
-                "INSERT INTO payments VALUES ($1, $2, $3, $4, $5, $6, NULL) RETURNING *",
+                "INSERT INTO payments (payment_id, state, merchant_id, card_token, amount_cents,"
+                " currency, authorize_key) VALUES ($1, $2, $3, $4, $5, $6, $7) RETURNING *",
                 payment.payment_id,
                 PaymentState.PENDING.value,
                 payment.merchant_id,
                 payment.card_token,
                 payment.amount_cents,
                 payment.currency,
+                payment.idempotency_key,
             )
-            # Same behavior as the memory store; uniqueness per key arrives in phase 2.
             await conn.execute(
-                "INSERT INTO idempotency_keys VALUES ($1, $2)"
-                " ON CONFLICT (key) DO UPDATE SET transaction_id = EXCLUDED.transaction_id",
+                "UPDATE idempotency_keys SET payment_id = $2 WHERE key = $1",
                 payment.idempotency_key,
                 payment.payment_id,
             )
@@ -98,20 +136,43 @@ class PostgresLedgerStore:
         idempotency_key: str,
         provider_reference: str | None,
         postings: list[Posting],
+        request_hash: str | None = None,
     ) -> PaymentView:
-        """Move a payment to ``target`` and append its entries as one unit."""
+        """Move a payment to ``target`` and append its entries as one unit.
+
+        A transition repeated with the key that made it returns the stored
+        state and writes nothing.
+        """
         debits = sum(p.amount_cents for p in postings if p.direction is Direction.DEBIT)
         credits = sum(p.amount_cents for p in postings if p.direction is Direction.CREDIT)
         if debits != credits:
             raise UnbalancedTransactionError(f"debits {debits} != credits {credits}")
-        transaction_id = f"{payment_id}:{target}"
+        operation = operation_of(target)
+        transaction_id = f"{payment_id}:{operation}"
         async with self._pool.acquire() as conn, conn.transaction():
             row = await conn.fetchrow(
                 "SELECT * FROM payments WHERE payment_id = $1 FOR UPDATE", payment_id
             )
             if row is None:
                 raise NotFoundError(payment_id)
-            assert_transition(PaymentState(row["state"]), target)
+            current = PaymentState(row["state"])
+            record = await conn.fetchrow(
+                "SELECT payment_id, operation, request_hash FROM idempotency_keys WHERE key = $1",
+                idempotency_key,
+            )
+            if record is not None:
+                if record["payment_id"] != payment_id or record["operation"] != operation:
+                    raise IdempotencyConflictError(
+                        f"key {idempotency_key} belongs to another operation"
+                    )
+                if request_hash is not None and record["request_hash"] not in (
+                    None,
+                    request_hash,
+                ):
+                    raise IdempotencyConflictError(f"key {idempotency_key} already used")
+                if current is target:
+                    return _view(row)
+            assert_transition(current, target)
             await conn.executemany(
                 "INSERT INTO entries (transaction_id, account_id, direction, amount_cents)"
                 " VALUES ($1, $2, $3, $4)",
@@ -120,15 +181,20 @@ class PostgresLedgerStore:
                     for p in postings
                 ],
             )
-            await conn.execute(
-                "INSERT INTO idempotency_keys VALUES ($1, $2)"
-                " ON CONFLICT (key) DO UPDATE SET transaction_id = EXCLUDED.transaction_id",
-                idempotency_key,
-                transaction_id,
-            )
+            if record is None:
+                await conn.execute(
+                    "INSERT INTO idempotency_keys"
+                    " (key, transaction_id, payment_id, operation, request_hash)"
+                    " VALUES ($1, $2, $3, $4, $5)",
+                    idempotency_key,
+                    transaction_id,
+                    payment_id,
+                    operation,
+                    request_hash,
+                )
             updated = await conn.fetchrow(
                 "UPDATE payments SET state = $2,"
-                " provider_reference = COALESCE($3, provider_reference)"
+                " provider_reference = COALESCE($3, provider_reference), updated_at = now()"
                 " WHERE payment_id = $1 RETURNING *",
                 payment_id,
                 target.value,
@@ -158,3 +224,22 @@ class PostgresLedgerStore:
     async def payments(self) -> list[PaymentView]:
         """Return every payment."""
         return [_view(r) for r in await self._pool.fetch("SELECT * FROM payments")]
+
+    async def stuck(self, older_than_s: float) -> list[StuckPayment]:
+        """Return PENDING and UNKNOWN payments untouched for more than ``older_than_s``."""
+        rows = await self._pool.fetch(
+            "SELECT payment_id, authorize_key, state, card_token, amount_cents FROM payments"
+            " WHERE state IN ('PENDING', 'UNKNOWN')"
+            " AND updated_at <= now() - make_interval(secs => $1)",
+            float(older_than_s),
+        )
+        return [
+            StuckPayment(
+                payment_id=r["payment_id"],
+                idempotency_key=r["authorize_key"],
+                state=PaymentState(r["state"]),
+                card_token=r["card_token"],
+                amount_cents=r["amount_cents"],
+            )
+            for r in rows
+        ]

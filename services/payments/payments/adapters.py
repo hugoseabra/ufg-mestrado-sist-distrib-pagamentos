@@ -8,10 +8,22 @@ from paycore.contracts import (
     PaymentView,
     Posting,
     ProviderResult,
+    StuckPayment,
     TransitionRequest,
 )
-from paycore.errors import InvalidTransitionError, NotFoundError
+from paycore.errors import (
+    IdempotencyConflictError,
+    InvalidTransitionError,
+    NotFoundError,
+    UnbalancedTransactionError,
+)
 from paycore.states import PaymentState
+
+_CONFLICTS = {
+    "idempotency_conflict": IdempotencyConflictError,
+    "invalid_transition": InvalidTransitionError,
+    "unbalanced_transaction": UnbalancedTransactionError,
+}
 
 
 def _raise_domain_error(response: httpx.Response) -> None:
@@ -19,7 +31,9 @@ def _raise_domain_error(response: httpx.Response) -> None:
     if response.status_code == 404:
         raise NotFoundError(response.json().get("detail", "not found"))
     if response.status_code == 409:
-        raise InvalidTransitionError(response.json().get("detail", "conflict"))
+        detail = response.json().get("detail", {})
+        error = _CONFLICTS.get(detail.get("code"), InvalidTransitionError)
+        raise error(detail.get("message", "conflict"))
     response.raise_for_status()
 
 
@@ -49,6 +63,7 @@ class HttpLedger:
         idempotency_key: str,
         provider_reference: str | None = None,
         postings: list[Posting] | None = None,
+        request_hash: str | None = None,
     ) -> PaymentView:
         """Move a payment to ``target`` and append its entries as one unit."""
         request = TransitionRequest(
@@ -56,12 +71,19 @@ class HttpLedger:
             idempotency_key=idempotency_key,
             provider_reference=provider_reference,
             postings=postings or [],
+            request_hash=request_hash,
         )
         response = await self._client.post(
             f"/payments/{payment_id}/transitions", json=request.model_dump()
         )
         _raise_domain_error(response)
         return PaymentView.model_validate(response.json())
+
+    async def stuck(self, older_than_s: float) -> list[StuckPayment]:
+        """Return PENDING and UNKNOWN payments untouched for more than ``older_than_s``."""
+        response = await self._client.get("/payments/stuck", params={"older_than_s": older_than_s})
+        _raise_domain_error(response)
+        return [StuckPayment.model_validate(item) for item in response.json()]
 
 
 class HttpBankProvider:
