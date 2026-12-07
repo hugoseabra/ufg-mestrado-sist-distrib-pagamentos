@@ -51,6 +51,12 @@ class BankFaults:
         """Program ``request.mode`` for the next ``request.times`` calls of one operation."""
         self._armed[request.operation] = _Armed(request.mode, request.seconds, request.times)
 
+    def arm_mode(self, operation: str, mode: str, seconds: float = 5.0, times: int = 1) -> None:
+        """Program ``mode`` for the next ``times`` calls of ``operation``."""
+        self.arm(
+            FaultRequest(operation=operation, mode=FaultMode(mode), seconds=seconds, times=times)
+        )
+
     def clear(self) -> None:
         """Remove every programmed failure."""
         self._armed.clear()

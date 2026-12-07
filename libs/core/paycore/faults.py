@@ -44,16 +44,20 @@ class Breakpoints:
         """Arm ``request.name`` for the next ``request.times`` hits."""
         self._armed[request.name] = request.times
 
+    def arm_name(self, name: str, times: int = 1) -> None:
+        """Arm ``name`` to crash on its next ``times`` hits."""
+        self.arm(ArmRequest(name=name, times=times))
+
     def clear(self) -> None:
         """Disarm everything."""
         self._armed.clear()
 
-    def hit(self, name: str) -> None:
+    def hit(self, name: str, exit_process: bool | None = None) -> None:
         """Fail here if a test armed ``name``; otherwise do nothing."""
         remaining = self._armed.get(name, 0)
         if remaining <= 0:
             return
         self._armed[name] = remaining - 1
-        if self._exit_process:
+        if self._exit_process if exit_process is None else exit_process:
             os._exit(1)
         raise SimulatedCrash(name)

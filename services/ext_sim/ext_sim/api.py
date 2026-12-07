@@ -58,7 +58,9 @@ class BankCapture(BaseModel):
 IdempotencyKey = Annotated[str, Header(alias=IDEMPOTENCY_HEADER)]
 
 
-def create_app(bank: Bank, faults_enabled: bool | None = None) -> FastAPI:
+def create_app(
+    bank: Bank, faults_enabled: bool | None = None, faults: BankFaults | None = None
+) -> FastAPI:
     """Build the simulator application around one bank instance.
 
     Failure controls exist only when ``faults_enabled`` (default: the
@@ -67,7 +69,7 @@ def create_app(bank: Bank, faults_enabled: bool | None = None) -> FastAPI:
     if faults_enabled is None:
         faults_enabled = os.environ.get("FAULTS_ENABLED") == "1"
     app = FastAPI(title="ext_sim")
-    faults = BankFaults()
+    faults = faults or BankFaults()
 
     async def _run(operation: str, call: Callable[[], ProviderResult]) -> ProviderResult:
         """Apply the programmed failure, if any, around one bank operation."""

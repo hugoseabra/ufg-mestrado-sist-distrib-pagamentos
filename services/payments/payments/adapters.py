@@ -1,5 +1,7 @@
 """HTTP adapters behind the ports of the payment service."""
 
+import asyncio
+
 import httpx
 
 from paycore.contracts import (
@@ -87,28 +89,37 @@ class HttpLedger:
 
 
 class HttpBankProvider:
-    """ProviderPort adapter that calls the issuing bank over HTTP."""
+    """ProviderPort adapter that calls the issuing bank over HTTP.
 
-    def __init__(self, client: httpx.AsyncClient) -> None:
-        """Keep the client that reaches the bank."""
+    Every call has a deadline of its own, enforced here and not only by the
+    transport, so a bank that holds the answer always ends in a timeout.
+    """
+
+    def __init__(self, client: httpx.AsyncClient, timeout_s: float = 2.0) -> None:
+        """Keep the client that reaches the bank and the deadline of each call."""
         self._client = client
+        self._timeout_s = timeout_s
+
+    async def _post(self, path: str, key: str, body: dict[str, object]) -> httpx.Response:
+        """POST with the key; past the deadline raise :class:`httpx.TimeoutException`."""
+        try:
+            async with asyncio.timeout(self._timeout_s):
+                return await self._client.post(path, headers={IDEMPOTENCY_HEADER: key}, json=body)
+        except TimeoutError as error:
+            raise httpx.ReadTimeout(f"bank gave no answer in {self._timeout_s}s") from error
 
     async def authorize(self, key: str, card_token: str, amount_cents: int) -> ProviderResult:
         """Reserve an amount without debiting it; repeating ``key`` never reserves twice."""
-        response = await self._client.post(
-            "/bank/authorizations",
-            headers={IDEMPOTENCY_HEADER: key},
-            json={"card_token": card_token, "amount_cents": amount_cents},
+        response = await self._post(
+            "/bank/authorizations", key, {"card_token": card_token, "amount_cents": amount_cents}
         )
         response.raise_for_status()
         return ProviderResult.model_validate(response.json())
 
     async def capture(self, key: str, hold_reference: str, amount_cents: int) -> ProviderResult:
         """Debit an amount from an existing hold; repeating ``key`` never debits twice."""
-        response = await self._client.post(
-            "/bank/captures",
-            headers={IDEMPOTENCY_HEADER: key},
-            json={"hold_id": hold_reference, "amount_cents": amount_cents},
+        response = await self._post(
+            "/bank/captures", key, {"hold_id": hold_reference, "amount_cents": amount_cents}
         )
         response.raise_for_status()
         return ProviderResult.model_validate(response.json())
