@@ -5,6 +5,8 @@ name: payments
 
 x-service: &service
   restart: unless-stopped
+  # Traces of every service go to Jaeger (OpenTelemetry, OTLP over HTTP).
+  env_file: [otel.env]
   healthcheck:
     test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/health')"]
     interval: 2s
@@ -359,6 +361,12 @@ services:
     depends_on:
       kafka-init: { condition: service_completed_successfully }
       valkey: { condition: service_healthy }
+
+  jaeger:
+    image: jaegertracing/all-in-one:1.62.0
+    environment:
+      COLLECTOR_OTLP_ENABLED: "true"
+    ports: ["16686:16686", "4318:4318"]
 
 volumes:
   bank-data:

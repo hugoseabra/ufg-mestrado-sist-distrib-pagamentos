@@ -7,11 +7,14 @@ Environment: ``KAFKA_BOOTSTRAP``, ``VALKEY_URL``, ``HOME_PAYMENTS_URL`` and
 import json
 import os
 
+from paycore import tracing
 from paycore.consumer import IdempotentConsumer
 from paycore.events import TOPIC_INTERREGION
 from paycore.http import make_client
 from paycore.runner import counters_from_env, kafka_from_env, loop_app
 from region_bridge.bridge import RegionBridge
+
+tracing.init("region-bridge")
 
 GROUP = "region_bridge"
 _state: dict[str, object] = {}
@@ -47,3 +50,4 @@ def _stats() -> dict[str, int]:
 
 
 app = loop_app(GROUP, _start, _stop, _stats, idle_s=1.0)
+tracing.instrument(app)

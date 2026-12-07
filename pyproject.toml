@@ -5,6 +5,10 @@ description = "Distributed payment system: course project for Distributed System
 requires-python = ">=3.13"
 dependencies = [
     "aiokafka>=0.11",
+    "opentelemetry-sdk>=1.30",
+    "opentelemetry-exporter-otlp-proto-http>=1.30",
+    "opentelemetry-instrumentation-fastapi>=0.51b0",
+    "opentelemetry-instrumentation-httpx>=0.51b0",
     "redis>=5.2",
     "fastapi>=0.115",
     "asyncpg>=0.30",

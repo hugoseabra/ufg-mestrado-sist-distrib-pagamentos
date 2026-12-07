@@ -5,11 +5,14 @@ Environment: ``KAFKA_BOOTSTRAP``, ``VALKEY_URL``, ``VIEWS_DSN``, ``LEDGER_URL``.
 
 import os
 
+from paycore import tracing
 from paycore.consumer import IdempotentConsumer
 from paycore.events import TOPIC_PAYMENTS, TOPIC_RETRY
 from paycore.http import make_client
 from paycore.runner import counters_from_env, kafka_from_env, loop_app
 from read_views.projector import MerchantStatement, PostgresViews, Projector
+
+tracing.init("read-views")
 
 GROUP = "read_views"
 _state: dict[str, object] = {}
@@ -49,3 +52,6 @@ async def drift() -> dict[str, int]:
     ledger_seq = (await _ledger.get("/outbox/last-seq")).json()["seq"]
     applied = await _state["projector"].views.max_seq()  # type: ignore[attr-defined]
     return {"ledger_seq": ledger_seq, "applied_seq": applied, "drift": ledger_seq - applied}
+
+
+tracing.instrument(app)

@@ -2,9 +2,12 @@
 
 import os
 
+from paycore import tracing
 from paycore.http import make_client
 from paycore.runner import kafka_from_env, loop_app
 from publisher.relay import HttpOutbox, Relay
+
+tracing.init("publisher")
 
 _state: dict[str, object] = {}
 
@@ -26,3 +29,4 @@ app = loop_app(
     _stop,
     lambda: {"published": getattr(_state.get("relay"), "published", 0)},
 )
+tracing.instrument(app)

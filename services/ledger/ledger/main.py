@@ -11,6 +11,9 @@ from fastapi import FastAPI
 
 from ledger.api import create_app
 from ledger.memory_or_pg import open_store
+from paycore import tracing
+
+tracing.init("ledger")
 
 
 class _Deferred:
@@ -41,3 +44,4 @@ async def _lifespan(_: FastAPI) -> AsyncIterator[None]:
 
 app = create_app(_store)  # type: ignore[arg-type]
 app.router.lifespan_context = _lifespan
+tracing.instrument(app)

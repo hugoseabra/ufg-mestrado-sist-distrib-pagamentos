@@ -8,7 +8,10 @@ import os
 
 from antifraud.api import create_app
 from antifraud.rules import Rules
+from paycore import tracing
 from paycore.runner import counters_from_env
+
+tracing.init("antifraud")
 
 app = create_app(
     Rules(
@@ -20,3 +23,4 @@ app = create_app(
         ),
     )
 )
+tracing.instrument(app)

@@ -6,9 +6,12 @@ Environment: ``KAFKA_BOOTSTRAP``, ``VALKEY_URL``, ``FRAUD_VELOCITY_LIMIT``, ``FR
 import os
 
 from fraud_analytics.signals import VelocitySignals
+from paycore import tracing
 from paycore.consumer import IdempotentConsumer
 from paycore.events import TOPIC_PAYMENTS, TOPIC_RETRY
 from paycore.runner import counters_from_env, kafka_from_env, loop_app
+
+tracing.init("fraud-analytics")
 
 GROUP = "fraud_analytics"
 _state: dict[str, object] = {}
@@ -39,3 +42,4 @@ def _stats() -> dict[str, int]:
 
 
 app = loop_app(GROUP, _start, _stop, _stats)
+tracing.instrument(app)

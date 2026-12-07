@@ -1,88 +1,84 @@
 # Sistema de pagamentos distribuído
 
-Implementação do trabalho final da disciplina de Sistemas Distribuídos (mestrado, UFG). O sistema acompanha o pagamento de uma viagem em um aplicativo de mobilidade urbana: autoriza 40 no pedido e captura 40 no fim.
+Implementação do trabalho final da disciplina de Sistemas Distribuídos (mestrado, UFG, 2026/2). O sistema acompanha o pagamento de uma viagem em um aplicativo de mobilidade urbana: autoriza 40 no pedido e captura 40 no fim. Cada afirmação dos slides vira um cenário que roda contra a estrutura inteira no ar, com falhas injetadas de propósito.
 
-Os conceitos seguem o livro *Distributed Systems*, 4ª ed., de van Steen e Tanenbaum. Os requisitos vêm do guia *Design a Payment System*, do System Design Handbook.
+Os conceitos seguem o livro *Distributed Systems*, 4ª ed., de van Steen e Tanenbaum. O código é todo em inglês; a documentação, em português.
 
-O código é todo em inglês. A documentação é em português.
+As três perguntas da capa viram invariantes conferidos depois de cada cenário: **foi pago** (todo pagamento chega a um estado final), **uma vez só** (nenhuma chave de idempotência tem dois efeitos; débitos = créditos) e **todos concordam** (as cinco réplicas do livro-razão têm os mesmos lançamentos, na mesma ordem).
 
-## Situação atual
+## Situação
 
-Fases 1 a 7 concluídas no código: caminho feliz, idempotência e falhas de comunicação, retenção, caminho assíncrono, replicação e coordenação, integração e conciliação, e regiões e carga. Os níveis com contêineres rodam na sua máquina.
+As oito fases do plano estão implementadas.
 
-| Parte | Situação |
-|---|---|
-| Regras locais (máquina de estados, partida dobrada) | Pronto, com testes |
-| Viagem de ponta a ponta em memória | Pronto, com testes |
-| Livro-razão em PostgreSQL (lançamentos imutáveis, soma zero conferida pelo banco) | Pronto, com testes (`make pg-up test-postgres`) |
-| Estrutura em contêineres (`docker compose`) e viagem em contêineres | Pronto (`make up test-scenarios`) |
-| Ensaio isolado: 5 PostgreSQL com Patroni, quórum 3 de 5 | Pronto (`make rehearsal`) |
-| Idempotência por chave, `UNKNOWN`, resolvedor de pendências, pontos de parada | Pronto (Zoom 1, Fig. 8.21, falhas 2 e 3) |
-| Retenção com validade, liberação, captura parcial, reembolso, expiração | Pronto (Zoom 2, falhas 7, 8 e 9) |
-| Caixa de saída, Kafka, notificações, visões, análise de fraude, antifraude | Pronto (falha 6 e bordas dos consumidores) |
-| Livro-razão em 5 nós Patroni (quórum 3 de 5), trava por conta com versão no etcd, repasses | Pronto (CAP, Zooms 3 e 4) |
-| Integração com provedores (reserva, disjuntor, avisos assinados), conciliação, fechamento do dia, cotação | Pronto (falha 10 e bordas) |
-| Segunda região, ponte com fila persistente, roteamento pela região da conta, fórmula R = S/(1−U) | Pronto (Zooms 5 e 6, falha 11) |
-| Ensaio final (bateria 3 vezes, relatório, rastreamento) | Fase 8 |
-
-Enquanto a caixa de saída e o Kafka não existem (Fase 4), a captura é síncrona.
+| Fase | O que entrega | Cenários |
+|---|---|---|
+| 1. Esqueleto e caminho feliz | Contratos, máquina de estados, gateway, pagamento, livro-razão em PostgreSQL imutável, banco simulado | Viagem (slide 6) |
+| 2. Idempotência e falhas de comunicação | Registro de idempotência, `UNKNOWN`, resolvedor de pendências, pontos de parada | Zoom 1, Fig. 8.21, falhas 2 e 3 |
+| 3. Retenção | Validade, liberação, captura parcial, reembolso, expiração | Zoom 2, falhas 7, 8 e 9 |
+| 4. Assíncrono | Caixa de saída, Kafka, notificações, visões, análise de fraude, antifraude | Falha 6 e bordas dos consumidores |
+| 5. Replicação e coordenação | Livro-razão em 5 nós Patroni com quórum 3 de 5, trava por conta com versão (etcd), repasses | CAP, Zooms 3 e 4 |
+| 6. Integração e conciliação | Roteador de provedores com reserva, disjuntor, avisos assinados, conciliação, corte do dia, cotação | Falha 10 e bordas |
+| 7. Regiões e carga | Segunda região, ponte com fila persistente, roteamento pela região da conta, fórmula de R | Zooms 5 e 6, falha 11 |
+| 8. Ensaio | Bateria completa três vezes com um comando, relatório HTML, rastreamento no Jaeger | — |
 
 ## Como rodar
 
-Requisitos: Python 3.13, `make` e Docker (para os níveis com contêineres).
+Requisitos: Python 3.13, `make` e Docker (para os níveis com contêineres). Detalhes, portas e solução de problemas em [docs/como-rodar.md](docs/como-rodar.md).
 
 ```bash
-make install   # cria o ambiente virtual e instala as dependências
-make test      # roda todos os testes
-make report    # roda os testes e gera reports/tests.html
-make lint      # confere formatação, estilo e docstrings
+make install        # ambiente virtual e dependências
+make test           # níveis sem contêineres: unitário, memória, integração (sem banco, pula)
+make battery        # sobe tudo (duas regiões) e roda a bateria de contêineres 3 vezes, com relatório
 ```
 
-`make help` lista todos os comandos.
+Por partes:
 
-## O que cada teste demonstra
+```bash
+make up                     # a plataforma de uma região
+make test-scenarios         # cenários em contêineres (narram os passos)
+make up-regions             # acrescenta a segunda região e a ponte (Zoom 6)
+make test-load              # Zoom 5 em processo (~1 min 30 s)
+make test-load-scenarios    # Zoom 5 pelos contêineres (alguns minutos)
+make rehearsal              # ensaio isolado do Patroni 3 de 5 (Fase 1)
+make down-regions           # derruba tudo e apaga os volumes
+```
 
-| Teste | Slide | O que confere |
+O rastro de cada pagamento fica no Jaeger: <http://localhost:16686>, busca pela tag `payment.idempotency_key`.
+
+## Três níveis de teste
+
+| Nível | O que roda | Para quê |
 |---|---|---|
-| `test_ride_authorize_and_capture` | 6, a viagem | Autoriza 40 com a chave K1: saldo 100, livre 60. Captura 40 com a chave K2: saldo 60. O livro-razão recebe um débito e um crédito de 40, em sequência |
-| `test_authorization_is_declined_when_funds_are_insufficient` | 6 | O banco recusa a reserva; o pagamento termina em `DECLINED` e nada é lançado |
-| `test_gateway_refuses_money_movement_without_idempotency_key` | 7, a chave | Pedido que move dinheiro sem chave não passa do gateway |
-| `test_lost_reply_does_not_debit_twice` | Zoom 1 | A resposta da captura se perde no gateway; o cliente reenvia com K2 e recebe o resultado guardado; um débito só |
-| `test_fig_8_21_no_strategy_is_always_right` | Fig. 8.21 | O modelo reproduz a tabela do livro; sem chave nenhuma estratégia acerta sempre, com chave "sempre reenviar" acerta todos os casos |
-| `test_crash_after_bank_approval_is_settled_by_resolver` | Falha 2 | `payments` cai depois de o banco aprovar; o pagamento fica `PENDING` e o resolvedor conclui pela chave, com a mesma retenção |
-| `test_bank_timeout_goes_unknown_then_retry_settles` | Falha 3 | O banco reserva mas responde tarde: `UNKNOWN`; repetir com a mesma chave conclui sem segunda retenção |
-| `test_gateway_refuses_unknown_api_key` | 5, a arquitetura | Chave de lojista desconhecida não chega ao serviço de pagamento |
-| `tests/unit/test_payment_state_machine.py` | 3, *liveness* e *safety* | Só transições válidas; `PENDING` e `UNKNOWN` não são estados finais |
-| `tests/unit/test_double_entry.py` | 5, o livro-razão na arquitetura | Transação desbalanceada é recusada inteira; os lançamentos recebem `seq` crescente |
+| `tests/unit` | Classes isoladas | Regras locais: máquina de estados, partida dobrada, banco simulado |
+| `tests/memory` | Todos os serviços no mesmo processo, adaptadores em memória | A lógica distribuída sem Docker; é a reserva se o Docker falhar na sala |
+| `tests/integration` | Adaptadores reais (PostgreSQL, etcd) | Os mesmos contratos em memória e no banco |
+| `tests/scenarios` | A estrutura completa em contêineres | O que depende de processos reais: eleição, partição, queda no meio da jornada |
+| `tests/rehearsal` | 5 PostgreSQL com Patroni, isolados | O quórum 3 de 5 antes de o livro-razão ir para ele |
 
-Depois de cada cenário, `tests/memory/invariants.py` confere:
+## O que cada cenário demonstra
 
-- a soma dos débitos é igual à soma dos créditos;
-- nenhuma transação atende a duas chaves;
-- no banco simulado, saldo livre = saldo − retenções ativas;
-- o pagamento chegou a um estado final.
-
-Os valores são sempre em centavos inteiros: 40 reais aparecem como `4_000`.
-
-## Estrutura
-
-```
-libs/core/paycore      contratos, máquina de estados, portas e erros comuns
-libs/sdk/paysdk        cliente usado pelo aplicativo: token, chave por operação
-services/gateway       ponto único de acesso: autenticação e regra da chave
-services/payments      orquestrador, sem estado próprio
-services/ledger        livro-razão: lançamentos só por inserção, partida dobrada
-services/ext_sim       banco emissor e cofre de tokens simulados (SQLite)
-tests/unit             regras locais, sem entrada e saída
-tests/memory           os serviços reais no mesmo processo, ligados por HTTP interno
-```
-
-Cada serviço depende de portas (`LedgerPort`, `ProviderPort`), e o perfil de execução escolhe o adaptador. No nível `tests/memory` os serviços são as aplicações FastAPI reais; só mudam o transporte (dentro do processo, sem rede) e o armazenamento (memória no lugar do PostgreSQL).
-
-## Níveis de teste
-
-| Nível | O que roda | Situação |
+| Slide ou falha | Cenário | O que confere |
 |---|---|---|
-| `tests/unit` | Classes isoladas | Disponível |
-| `tests/memory` | Todos os serviços em um processo | Disponível |
-| `tests/scenarios` | A estrutura completa em contêineres, com falhas injetadas | A fazer |
+| Viagem (slide 6) | `test_ride_authorize_and_capture` | Autoriza 40 com K1: saldo 100, livre 60. Captura 40 com K2: saldo 60. Lançamento em ≥ 3 de 5 nós; notificação chega (`test_ride_notification_arrives`) |
+| CAP | `test_partition_minority_refuses_writes` | O lado com primário e 1 réplica recusa escrita; extrato e notificações continuam respondendo (falha 5) |
+| Zoom 1 | `test_lost_reply_does_not_debit_twice` | Resposta perdida; reenvio com a mesma chave devolve o resultado guardado; um débito só (falhas 1 e 8) |
+| Fig. 8.21 | `test_fig_8_21_no_strategy_is_always_right` | O modelo reproduz a tabela do livro; com chave, "sempre reenviar" acerta todos os casos |
+| Zoom 2 | `test_hold_reserves_without_debiting`, `test_hold_expires_when_app_dies` | Livre = saldo − retenções; retenção vence e o pagamento vai para `EXPIRED` (falha 7) |
+| Zoom 3 | `test_without_total_order_replicas_diverge`, `test_primary_order_is_same_on_all_replicas` | 1.111 contra 1.110 sem ordem total; 200 capturas concorrentes na mesma ordem nos 5 nós, com um relógio 3 h adiantado |
+| Zoom 4 | `test_primary_crash_loses_no_confirmed_write`, `test_two_replicas_down_still_writes_three_down_refuses` | Novo líder sem perder escrita confirmada; 2 fora escreve, 3 fora recusa |
+| Zoom 5 | `test_response_time_follows_the_formula`, `test_doubling_the_replicas_lowers_utilization` | R medido ≈ S/(1−U) em U = 0,5 e 0,9; dobrar réplicas derruba U |
+| Zoom 6 | `test_partition_between_regions` | Cada região atende suas contas; a transferência espera na fila e conclui quando a rede volta (falha 11) |
+| Falha 2 | `test_crash_after_bank_approval_is_settled_by_resolver` | Queda entre o banco e o livro-razão; o resolvedor conclui pela chave |
+| Falha 3 | `test_bank_timeout_goes_unknown_then_retry_settles` | Banco não responde: `UNKNOWN`; repetir ou conciliar conclui |
+| Falha 6 | `test_duplicate_notification_is_ignored` | Evento entregue duas vezes; o lojista é avisado uma vez |
+| Falha 9 | `test_capture_after_expiry_needs_a_new_charge` | Captura depois da validade é recusada; uma cobrança nova resolve |
+| Falha 10 | `test_local_method_provider_down_routes_to_backup` | Provedor do meio local fora do ar; o reserva assume |
+
+Casos de borda (todos com teste): mesma chave com corpo diferente, requisições simultâneas com a mesma chave, captura maior que a retenção, segunda captura com outra chave, reembolso maior que o capturado, dois débitos simultâneos com saldo para um, detentor da trava que congela e volta, aviso duplicado ou antes da resposta, evento fora de ordem no projetor, mensagem que sempre falha, antifraude que estoura o prazo, disjuntor que abre e fecha, cotação vencida, lançamento perto do corte com relógio errado, três divergências plantadas na liquidação, `UPDATE` direto em `entries`, captura parcial 40/32/8.
+
+## Documentos
+
+- Desenho aprovado: [docs/superpowers/specs/2026-12-07-sistema-de-pagamentos-design.md](docs/superpowers/specs/2026-12-07-sistema-de-pagamentos-design.md)
+- Plano de cada fase, com as decisões tomadas na execução: [docs/superpowers/plans/](docs/superpowers/plans/)
+- Como rodar: [docs/como-rodar.md](docs/como-rodar.md)
+- Medições de memória: [docs/fase-1-medicoes.md](docs/fase-1-medicoes.md)

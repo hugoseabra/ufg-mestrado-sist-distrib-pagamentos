@@ -6,10 +6,13 @@ Environment: ``KAFKA_BOOTSTRAP``, ``VALKEY_URL``, ``MAILBOX_URL``.
 import os
 
 from notifications.notifier import HttpMailbox, Notifier
+from paycore import tracing
 from paycore.consumer import IdempotentConsumer
 from paycore.events import TOPIC_PAYMENTS, TOPIC_RETRY
 from paycore.http import make_client
 from paycore.runner import counters_from_env, kafka_from_env, loop_app
+
+tracing.init("notifications")
 
 GROUP = "notifications"
 _state: dict[str, object] = {}
@@ -40,3 +43,4 @@ def _stats() -> dict[str, int]:
 
 
 app = loop_app(GROUP, _start, _stop, _stats)
+tracing.instrument(app)

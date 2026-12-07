@@ -7,7 +7,10 @@ import json
 import os
 
 from gateway.api import create_app
+from paycore import tracing
 from paycore.http import make_client
+
+tracing.init("gateway")
 
 app = create_app(
     payments=make_client(
@@ -19,3 +22,4 @@ app = create_app(
         for name, url in json.loads(os.environ.get("REGION_GATEWAYS", "{}")).items()
     },
 )
+tracing.instrument(app)

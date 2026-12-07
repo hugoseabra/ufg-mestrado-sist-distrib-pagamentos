@@ -4,7 +4,7 @@ VENV   ?= .venv
 BIN    := $(VENV)/bin
 
 .DEFAULT_GOAL := help
-.PHONY: help up-regions down-regions install lint format test test-load test-unit test-memory test-postgres pg-up pg-down up down test-scenarios stats rehearsal rehearsal-down report clean
+.PHONY: help battery test-load-scenarios up-regions down-regions install lint format test test-load test-unit test-memory test-postgres pg-up pg-down up down test-scenarios stats rehearsal rehearsal-down report clean
 
 help: ## List the available commands
 	@grep -E '^[a-z-]+:.*##' $(MAKEFILE_LIST) | awk 'BEGIN {FS = ":.*## "}; {printf "  %-14s %s\n", $$1, $$2}'
@@ -56,6 +56,10 @@ test-postgres: ## Run the ledger store tests against PostgreSQL (needs make pg-u
 
 REGIONS := $(COMPOSE) -f infra/compose/docker-compose.region-b.yml --profile region-b
 
+battery: ## Phase 8: everything up, the battery three times, HTML reports in reports/
+	$(MAKE) up-regions
+	BIN=$(BIN) scripts/battery.sh
+
 up-regions: ## Start the platform plus the second region and the bridge (Zoom 6)
 	$(REGIONS) up -d --build --wait
 
@@ -69,7 +73,10 @@ down: ## Stop the platform and remove its volumes
 	$(COMPOSE) down -v
 
 test-scenarios: ## Run the scenarios against the platform in containers (needs make up)
-	$(BIN)/pytest -v -m scenario tests/scenarios
+	$(BIN)/pytest -v -s -m "scenario and not load" tests/scenarios
+
+test-load-scenarios: ## Zoom 5 in containers: R = S / (1 - U) through the gateway (minutes)
+	$(BIN)/pytest -v -s -m "scenario and load" tests/scenarios
 
 stats: ## Show the memory each container uses
 	docker stats --no-stream --format "table {{.Name}}\t{{.MemUsage}}"

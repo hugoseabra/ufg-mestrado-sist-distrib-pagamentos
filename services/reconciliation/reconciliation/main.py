@@ -5,10 +5,13 @@ Environment: ``LEDGER_URL``, ``INTEGRATION_URL``, ``PAYMENTS_URL``, ``REPORTS_DI
 
 import os
 
+from paycore import tracing
 from paycore.http import make_client
 from payments.adapters import HttpLedger
 from reconciliation.api import HttpResolver, HttpSettlement, create_app
 from reconciliation.reconciler import FolderReportStore, Reconciler
+
+tracing.init("reconciliation")
 
 app = create_app(
     Reconciler(
@@ -18,3 +21,4 @@ app = create_app(
         HttpResolver(make_client(os.environ["PAYMENTS_URL"], timeout_s=30)),
     )
 )
+tracing.instrument(app)

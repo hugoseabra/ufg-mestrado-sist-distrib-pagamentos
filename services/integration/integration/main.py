@@ -10,8 +10,11 @@ import os
 from integration.api import create_app, webhook_secret_from_env
 from integration.providers import ProviderClient
 from integration.router import DEFAULT_ROUTES, ProviderRouter
+from paycore import tracing
 from paycore.http import make_client
 from paycore.runner import counters_from_env
+
+tracing.init("integration")
 
 _simulator = make_client(os.environ["SIMULATOR_URL"], timeout_s=30)
 _timeout = float(os.environ.get("PROVIDER_TIMEOUT_S", "2"))
@@ -36,3 +39,4 @@ app = create_app(
     seen=counters_from_env(),
     webhook_secret=webhook_secret_from_env(),
 )
+tracing.instrument(app)

@@ -33,3 +33,23 @@ async def assert_reached_final_state(stack: Stack, payment_id: str) -> None:
         f"/payments/{payment_id}", headers={"X-Api-Key": stack.sdk._api_key}
     )
     assert response.json()["state"] in FINAL_STATES
+
+
+async def assert_replicas_agree(timeout_s: float = 15.0) -> None:
+    """Every ledger node has the same entries, in the same order (once replication caught up)."""
+    import asyncio
+    import time
+
+    import ledger_nodes
+
+    if not ledger_nodes.available():
+        return
+    deadline = time.monotonic() + timeout_s
+    while True:
+        logs = [await ledger_nodes.entries_on(node) for node in ledger_nodes.NODES]
+        answered = [log for log in logs if log is not None]
+        if len(answered) == len(logs) and all(log == answered[0] for log in answered):
+            return
+        if time.monotonic() > deadline:
+            raise AssertionError("ledger replicas disagree on their entries")
+        await asyncio.sleep(0.5)

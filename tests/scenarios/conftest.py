@@ -4,6 +4,7 @@ from collections.abc import AsyncIterator
 
 import httpx
 import pytest
+from scenario_invariants import assert_replicas_agree, assert_safety
 from stack import API_KEY, BANK_URL, GATEWAY_URL, LEDGER_DSN, Stack
 
 from paysdk.client import PaymentsClient
@@ -33,3 +34,22 @@ async def stack() -> AsyncIterator[Stack]:
             bank=bank,
             ledger_dsn=LEDGER_DSN,
         )
+
+
+@pytest.fixture(autouse=True)
+async def invariants(stack: Stack) -> AsyncIterator[None]:
+    """After every scenario: the safety invariants hold and the replicas agree."""
+    yield
+    await assert_safety(stack)
+    await assert_replicas_agree()
+
+
+@pytest.fixture
+def say(request: pytest.FixtureRequest):
+    """Narrate a step of the scenario in the terminal (``-s``) and in the HTML report."""
+
+    def narrate(text: str) -> None:
+        print(f"  -> {text}")
+
+    print(f"\n[{request.node.name}]")
+    return narrate

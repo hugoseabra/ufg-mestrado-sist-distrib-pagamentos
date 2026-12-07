@@ -5,6 +5,7 @@ Environment: ``LEDGER_URL``, ``BANK_URL``, ``BANK_TIMEOUT_S`` and ``FAULTS_ENABL
 
 import os
 
+from paycore import tracing
 from paycore.http import make_client
 from paycore.locks import EtcdLocks
 from payments.adapters import HttpBankProvider, HttpLedger
@@ -12,6 +13,8 @@ from payments.api import create_app
 from payments.fraud import HttpFraud
 from payments.orchestrator import PaymentOrchestrator
 from payments.resolver import PendingResolver
+
+tracing.init("payments")
 
 _ledger = HttpLedger(
     make_client(
@@ -52,3 +55,4 @@ _orchestrator.region = os.environ.get("REGION", "a")
 _orchestrator.quote_secret = os.environ.get("QUOTE_SECRET", "quote-secret")
 _orchestrator.quote_ttl_s = float(os.environ.get("QUOTE_TTL_S", "60"))
 app = create_app(_orchestrator, resolver=PendingResolver(_ledger, _orchestrator))
+tracing.instrument(app)

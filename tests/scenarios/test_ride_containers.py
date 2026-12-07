@@ -17,7 +17,7 @@ from paycore.states import PaymentState
 pytestmark = pytest.mark.anyio
 
 
-async def test_ride_authorize_and_capture(stack: Stack):
+async def test_ride_authorize_and_capture(stack: Stack, say):
     """Slide 6: authorize 40 with key K1, then capture 40 with key K2."""
     card = f"4111{uuid.uuid4().int % 10**12:012d}"
     run = uuid.uuid4().hex[:8]
@@ -25,6 +25,7 @@ async def test_ride_authorize_and_capture(stack: Stack):
         await stack.bank.post("/bank/accounts", json={"card_number": card, "balance_cents": 10_000})
     ).raise_for_status()
     token = await stack.sdk.tokenize(card)
+    say("a corrida pede: autoriza 40 com a chave K1")
 
     authorized = await stack.sdk.authorize(
         merchant_id=f"rides-{run}", card_token=token, amount_cents=4_000, key=f"K1-{run}"
@@ -34,6 +35,9 @@ async def test_ride_authorize_and_capture(stack: Stack):
     account = (await stack.bank.get(f"/bank/accounts/{card}")).json()
     assert (account["balance_cents"], account["available_cents"]) == (10_000, 6_000)
 
+    balance, available = account["balance_cents"], account["available_cents"]
+    say(f"autorizado; no banco: saldo {balance}, livre {available}")
+    say("a corrida termina: captura 40 com a chave K2")
     captured = await stack.sdk.capture(authorized.payment_id, amount_cents=4_000, key=f"K2-{run}")
 
     assert captured.state is PaymentState.CAPTURED
@@ -53,6 +57,8 @@ async def test_ride_authorize_and_capture(stack: Stack):
         ("clearing:bank", "debit", 4_000),
         (f"merchant:rides-{run}", "credit", 4_000),
     ]
-    assert await ledger_nodes.nodes_with(authorized.payment_id) >= 3
+    copies = await ledger_nodes.nodes_with(authorized.payment_id)
+    say(f"capturado; lançamento débito/crédito de 40 presente em {copies} de 5 nós")
+    assert copies >= 3
     await assert_safety(stack)
     await assert_reached_final_state(stack, authorized.payment_id)
