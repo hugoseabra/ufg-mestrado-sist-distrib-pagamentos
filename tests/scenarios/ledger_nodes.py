@@ -157,6 +157,42 @@ async def nodes_with(transaction_prefix: str, timeout_s: float = 10.0) -> int:
         await asyncio.sleep(0.3)
 
 
+async def replication_flowing(timeout_s: float = 120.0) -> None:
+    """Wait until every replica replays WAL written now on the primary.
+
+    A replica cut off and reconnected can look healthy and hold the same
+    entries while its WAL receiver still sits on a dead connection; it only
+    notices after ``wal_receiver_timeout``. Writing a WAL switch on the primary
+    and waiting for every replica to replay past it proves the stream works.
+    """
+    deadline = time.monotonic() + timeout_s
+    leader = primary(timeout_s=timeout_s)
+    conn = await asyncpg.connect(dsn(leader), timeout=5)
+    try:
+        await conn.execute("SELECT pg_switch_wal()")
+        target = await conn.fetchval("SELECT pg_current_wal_lsn()")
+    finally:
+        await conn.close()
+    pending = [n for n in NODES if n != leader]
+    while pending:
+        for node in list(pending):
+            try:
+                replica = await asyncpg.connect(dsn(node), timeout=3)
+                try:
+                    done = await replica.fetchval(
+                        "SELECT pg_last_wal_replay_lsn() >= $1::pg_lsn", target
+                    )
+                finally:
+                    await replica.close()
+            except (TimeoutError, OSError, asyncpg.PostgresError):
+                done = False
+            if done:
+                pending.remove(node)
+        if pending and time.monotonic() > deadline:
+            raise TimeoutError(f"replicas not streaming from {leader}: {pending}")
+        await asyncio.sleep(0.5)
+
+
 def available() -> bool:
     """Whether the ledger nodes answer at all (the scenario is skipped otherwise)."""
     for node in NODES:

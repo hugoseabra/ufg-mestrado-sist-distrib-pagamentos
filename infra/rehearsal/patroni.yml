@@ -27,6 +27,10 @@ bootstrap:
         max_replication_slots: 10
         synchronous_commit: "on"
         synchronous_standby_names: "ANY 2 (*)"
+        # Notice a dead replication connection in seconds, not the default minute:
+        # after a network cut the stream comes back as soon as the network does.
+        wal_receiver_timeout: 5s
+        wal_sender_timeout: 5s
   initdb:
     - encoding: UTF8
     - data-checksums
