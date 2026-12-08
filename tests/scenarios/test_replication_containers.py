@@ -6,11 +6,12 @@ Every test leaves the five nodes up and connected, whatever it broke.
 import asyncio
 import time
 import uuid
-from collections.abc import Iterator
+from collections.abc import AsyncIterator
 
 import httpx
 import ledger_nodes
 import pytest
+from scenario_invariants import assert_replicas_agree
 from stack import VIEWS_URL, Stack, eventually, payments_control
 
 from paycore.states import PaymentState
@@ -19,13 +20,19 @@ pytestmark = pytest.mark.anyio
 
 
 @pytest.fixture(autouse=True)
-def five_nodes() -> Iterator[None]:
-    """Skip without the replicated ledger; put every node back afterwards."""
+async def five_nodes() -> AsyncIterator[None]:
+    """Skip without the replicated ledger; put every node back afterwards.
+
+    A node that was cut off answers its health check before it caught up
+    (it may need pg_rewind first). The teardown waits until the five nodes
+    hold the same entries, so the next scenario does not inherit the lag.
+    """
     if not ledger_nodes.available():
         pytest.skip("replicated ledger not reachable")
     ledger_nodes.restore_all()
     yield
     ledger_nodes.restore_all()
+    await assert_replicas_agree(timeout_s=120)
 
 
 async def _card(stack: Stack, balance: int = 1_000_000) -> str:
