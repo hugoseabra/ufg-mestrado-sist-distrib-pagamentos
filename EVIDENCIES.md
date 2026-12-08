@@ -1,10 +1,12 @@
 # Evidências
 
-Este documento mostra o sistema funcionando e conta como os testes são feitos. Cada imagem vem de uma execução real, feita em 7 de dezembro de 2026: a saída do terminal reproduzida como saiu, uma tela do Jaeger ou, na imagem 15, um gráfico das medições.
+Este documento mostra o sistema funcionando e conta como os testes são feitos. Cada imagem vem de uma execução real, feita em 7 de dezembro de 2026: a saída do terminal reproduzida como saiu, uma tela do Jaeger ou, na imagem 15, um gráfico das medições. As imagens 17 a 21 vêm de contêineres, na máquina do Hugo.
 
 ## Onde as evidências foram geradas
 
-As execuções aconteceram no ambiente de desenvolvimento, sem Docker. Cada componente rodou como processo, e os que fazem diferença para a demonstração eram reais:
+As imagens vêm de dois ambientes.
+
+**Imagens 1 a 16: processos locais**, no ambiente de desenvolvimento, sem Docker. Cada componente rodou como processo, e os que fazem diferença para a demonstração eram reais:
 
 | Componente | Nesta execução |
 |---|---|
@@ -16,7 +18,9 @@ As execuções aconteceram no ambiente de desenvolvimento, sem Docker. Cada comp
 | Corte de rede | `iptables` descartando os pacotes entre os dois lados, com os processos no ar ([infra/local](infra/local/README.md)) |
 | Kafka e segunda região | Não disponíveis neste ambiente; essa parte foi exercitada no **nível em memória**, que roda o mesmo código dos serviços no mesmo processo |
 
-Na máquina do Hugo, o mesmo conjunto roda em contêineres com `make battery` (Kafka, Valkey, Jaeger e a segunda região inclusive), e `make evidence` grava a saída de cada cenário para virar imagem aqui. Os cenários são os mesmos arquivos: só as variáveis de ambiente mudam (ver [docs/como-rodar.md](docs/como-rodar.md#rodar-sem-docker-processos-locais)).
+**Imagens 17 a 21: contêineres**, no MacBook do Hugo (Apple Silicon, Docker 29.9.3), com `make evidence`: as duas regiões completas, Kafka, Valkey, Jaeger e os dez nós Patroni, 39 contêineres. É aqui que o Kafka e a segunda região rodam de verdade.
+
+Os cenários são os mesmos arquivos nos dois ambientes: só as variáveis de ambiente mudam (ver [docs/como-rodar.md](docs/como-rodar.md#rodar-sem-docker-processos-locais)).
 
 ## Como os testes são feitos
 
@@ -250,14 +254,63 @@ O tempo de serviço é 2 ms, o do slide (20 ms) dividido por 10 para a execuçã
 
 ---
 
+## Em contêineres: a plataforma inteira
+
+As imagens a seguir saíram de `make evidence`, que sobe as duas regiões e roda cada arquivo de cenário uma vez, gravando a saída do terminal. Os testes são os mesmos dos processos locais; o que muda é que agora Kafka, Valkey e a segunda região estão no ar.
+
+### 17. As duas regiões no ar
+
+![39 contêineres](docs/img/17-containers.png)
+
+**O que mostra:** os 39 contêineres das duas regiões em pé e saudáveis: 10 nós Patroni (5 por região), 8 membros etcd, Kafka, Valkey, o banco de visões, Jaeger, os serviços de cada região e a ponte entre elas.
+
+**Por que importa:** é a arquitetura do desenho inteira numa máquina só, e a prova de que ela cabe: somando o `docker stats` da mesma rodada, o conjunto usa cerca de 2,7 GiB, dos quais o Kafka sozinho é 0,4 GiB ([medições](docs/fase-1-medicoes.md)).
+
+### 18. Falha 6 com Kafka e Valkey de verdade
+
+![Assíncrono em contêineres](docs/img/18-async-containers.png)
+
+**O que mostra:**
+- a corrida capturada vira evento na caixa de saída, passa pelo Kafka e chega ao lojista como dois avisos;
+- os mesmos eventos são publicados de novo no Kafka, e o consumidor pula todos pela marca no Valkey: o lojista continua com 2 avisos;
+- o extrato, montado só a partir dos eventos, chega aos 40,00 do livro-razão, com atraso de 0 evento;
+- com o antifraude lento, vale a política de falha: valor pequeno passa, valor alto é recusado.
+
+**Por que importa:** é o mesmo comportamento da imagem 11, agora com o broker real no meio. O Kafka entrega pelo menos uma vez, não exatamente uma vez; quem garante o "uma vez só" é o consumidor, com a marca que sobrevive a ele (D3, D12). E o extrato é dado derivado: pode atrasar, mas chega ao mesmo número do livro-razão (D11).
+
+### 19. Zoom 6 com duas regiões de verdade
+
+![Regiões em contêineres](docs/img/19-regions-containers.png)
+
+**O que mostra:**
+- com o enlace entre as regiões cortado, uma transferência de a para b é aceita em a e fica na fila; cada região continua atendendo as próprias contas; o destino em b fica com saldo 0;
+- com o enlace de volta, a transferência chega a b uma única vez;
+- um cliente que chama o gateway de a para pagar um lojista de b tem o pagamento feito e lançado em b.
+
+**Por que importa:** é a imagem 13 com a ponte, o Kafka e dois livros-razão separados. Uma partição entre regiões não para nenhuma delas: o que cruza a fronteira espera numa fila persistente (D9, D15). O dinheiro mora na região da conta, não na do cliente. Esta rodada achou um defeito que o nível em memória não cobria: a captura, que só carrega o id do pagamento, ia para a região errada e recebia 404. Agora o gateway pergunta às outras regiões quando a sua não conhece o pagamento.
+
+### 20. CAP em contêineres: a leitura derivada continua
+
+![CAP em contêineres](docs/img/20-cap-containers.png)
+
+**O que mostra:** três réplicas isoladas da rede com `docker network disconnect`; o primário fica com uma réplica, sem quórum, e a escrita é recusada (503). O extrato e os avisos, que vêm do Kafka e das visões, continuam respondendo.
+
+**Por que importa:** completa a imagem 9. O livro-razão escolhe consistência e para de escrever; o resto da plataforma escolhe disponibilidade e continua lendo o que já sabe. As duas escolhas convivem porque o que é derivado pode ficar velho por um tempo, e o livro-razão não pode (D10, D11).
+
+### 21. A bateria de cenários em contêineres
+
+![Bateria em contêineres](docs/img/21-all-containers.png)
+
+**O que mostra:** os 21 cenários na mesma rodada: 20 passam e 1 é pulado. O pulado é o corte em dois lados, que só existe nos processos locais (imagem 9). A conferência que roda ao fim de cada cenário (débitos = créditos, os 5 nós concordam, o banco fecha a conta) passou em todos.
+
+**Por que importa:** cada slide tem um cenário, e todos passam juntos na plataforma completa. A rodada também mostrou o que só a plataforma completa mostra. Quatro testes que passavam nos processos locais falharam em contêineres, e cada falha era do teste, não do sistema: o antifraude recusando um cartão usado 20 vezes, uma réplica de `payments` reiniciando depois de uma queda provocada, e uma réplica reconectada que demorava 60 s para perceber a conexão de replicação morta. Este último virou configuração: `wal_receiver_timeout` de 5 s.
+
+---
+
 ## O que estas evidências não cobrem
 
-- **Kafka e a segunda região** não rodaram aqui; a lógica correspondente aparece no nível em memória (imagens 11 e 13). Os cenários que dependem deles são `test_async_containers.py` e `test_regions_containers.py`.
-- **A parte de leitura do CAP em contêineres**: com a escrita recusada, o extrato e os avisos continuam respondendo. O extrato é alimentado pelo Kafka, então esse trecho também depende dele.
-- **O corte em dois lados em contêineres**: a imagem 9 vem dos processos locais. O `docker network disconnect` isola um contêiner por vez, e o cenário de contêiner (`test_partition_minority_refuses_writes`) usa esse corte.
-- **Zoom 5 com duas réplicas pelo gateway**: a imagem 15 mede uma réplica. Dobrar as réplicas pelo gateway está no cenário de contêiner (`make test-load-scenarios`).
-
-Tudo isso roda na máquina do Hugo com `make evidence`, que grava a saída de cada cenário em `reports/evidence/`.
+- **O corte em dois lados em contêineres**: a imagem 9 vem dos processos locais. O `docker network disconnect` isola um contêiner por vez, e o cenário de contêiner (imagem 20) usa esse corte.
+- **Zoom 5 pelos contêineres**: a curva da imagem 15 foi medida nos processos locais. A rodada em contêineres com uma e duas réplicas está em `LOAD=1 make evidence` e ainda não foi capturada.
 
 ## Como reproduzir
 

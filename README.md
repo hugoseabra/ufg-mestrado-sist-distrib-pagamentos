@@ -10,7 +10,7 @@ Os conceitos seguem o livro *Distributed Systems*, 4ª ed., de van Steen e Tanen
 
 As três perguntas da capa viram invariantes conferidos depois de cada cenário: **foi pago** (todo pagamento chega a um estado final), **uma vez só** (nenhuma chave de idempotência tem dois efeitos; débitos = créditos) e **todos concordam** (as cinco réplicas do livro-razão têm os mesmos lançamentos, na mesma ordem).
 
-> **Evidências:** capturas de execuções reais (viagem, queda do primário, quórum, rede cortada em dois lados, respostas perdidas, retenção, conciliação, Valkey real, rastro no Jaeger, curva de R medida pelo gateway) e a história de como os testes são feitos estão em [EVIDENCIES.md](EVIDENCIES.md).
+> **Evidências:** capturas de execuções reais (viagem, queda do primário, quórum, rede cortada em dois lados, respostas perdidas, retenção, conciliação, Valkey real, rastro no Jaeger, curva de R medida pelo gateway, e a plataforma inteira em contêineres com Kafka e duas regiões) e a história de como os testes são feitos estão em [EVIDENCIES.md](EVIDENCIES.md).
 
 ## Situação
 
